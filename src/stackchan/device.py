@@ -10,7 +10,11 @@ from .audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from .camera import Camera
 
 
-LEAD = 0.24  # seconds of audio to keep queued on the device so scheduler jitter never starves it
+# Seconds of audio kept queued on the device to ride out Wi-Fi stalls. The device queues up to
+# 20 frames (2.4 s) and drops the rest. A tap or wake word lets this queue play out before it listens.
+LEAD = 0.5
+# After "tts start" the device discards audio until its main loop has switched to speaking.
+SETTLE = 0.15
 
 
 class Device:
@@ -29,6 +33,8 @@ class Device:
         self._pending = {}
         self._pcm = bytearray()
         self._clock = None
+        self._started = 0
+        self._waited = []
         self._epoch = 0
 
     async def send(self, kind, **fields):
@@ -101,6 +107,8 @@ class Device:
             self.speaking = True
             self.sent_samples = 0
             self._clock = None
+            self._waited = []
+            self._started = asyncio.get_running_loop().time()
             await self.send("tts", state="start")
 
     async def play(self, pcm, final=False):
@@ -112,16 +120,20 @@ class Device:
             frame = bytes(self._pcm[:FRAME_BYTES]).ljust(FRAME_BYTES, b"\0")
             del self._pcm[:FRAME_BYTES]
             await self.start_speaking()
+            if self._clock is None:
+                await asyncio.sleep(self._started + SETTLE - loop.time())
             if epoch != self._epoch:
                 break
-            await self.ws.send_bytes(self.audio.encode(frame))
+            now = loop.time()
             if self._clock is None:
-                self._clock = loop.time()
+                self._clock = now
+            elif (idle := now - self._clock - self.sent_samples / RATE) > 0:
+                self._clock += idle  # the device played everything and went quiet; this frame starts now
+                self._waited.append(idle)
+            await self.ws.send_bytes(self.audio.encode(frame))
             self.sent_samples += SAMPLES
             queued = self._clock + self.sent_samples / RATE - loop.time()
-            if queued < 0:
-                self._clock -= queued  # the device ran dry; restart the schedule from now
-            elif queued > LEAD:
+            if queued > LEAD:
                 await asyncio.sleep(queued - LEAD)
         if final and epoch == self._epoch:
             await self.stop()
@@ -137,5 +149,8 @@ class Device:
         self._pcm.clear()
         if self.speaking:
             self.speaking = False
+            if self._waited:
+                logging.info("Speech paused %d time(s), %.1fs in all, waiting for the next audio",
+                             len(self._waited), sum(self._waited))
             if not self.ws.closed:
                 await self.send("tts", state="stop")

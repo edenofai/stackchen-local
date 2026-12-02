@@ -9,9 +9,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
 
-from stackchan.audio import Audio, FRAME_BYTES, RATE, SAMPLES
+from stackchan.audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from stackchan.camera import CAMERA
-from stackchan.device import LEAD
+from stackchan.device import LEAD, SETTLE, Device
 from stackchan.realtime import MODEL, Realtime
 from stackchan.server import make_app
 from stackchan.tools import HEAD
@@ -106,7 +106,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await device.send_bytes(struct.pack("!BBH", 0, 0, len(mic)) + mic)
             recorded = await self.events.get()
             self.assertEqual(recorded["type"], "input_audio_buffer.append")
-            self.assertEqual(len(base64.b64decode(recorded["audio"])), FRAME_BYTES)
+            # One 60 ms microphone packet, decoded at Realtime's 24 kHz.
+            self.assertEqual(len(base64.b64decode(recorded["audio"])), RATE * 60 // 1000 * 2)
 
             calls = [("look", {"yaw": -20, "pitch": 10}),
                      ("show_emotion", {"emotion": "happy"}),
@@ -151,7 +152,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             codec = Audio(version)
             self.assertEqual(len(codec.decode(codec.encode(bytes(FRAME_BYTES)))), FRAME_BYTES)
             # The local backend decodes the microphone at 16 kHz.
-            self.assertEqual(len(Audio(version, 16000).decode(codec.encode(bytes(FRAME_BYTES)))), 1920)
+            self.assertEqual(len(Audio(version, 16000).decode(codec.encode(bytes(FRAME_BYTES)))), FRAME_MS * 16 * 2)
 
     async def test_requested_camera_upload(self):
         async with asyncio.timeout(8):
@@ -237,7 +238,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             truncate = await self.events.get()
             self.assertEqual(truncate["item_id"], "i1")
             # Only audio the device could have played counts, not the frames queued ahead.
-            self.assertLessEqual(truncate["audio_end_ms"], LEAD * 1000 + 60)
+            self.assertLessEqual(truncate["audio_end_ms"], LEAD * 1000 + FRAME_MS)
             sent = 1
             while (message := await device.receive()).type == WSMsgType.BINARY:
                 sent += 1
@@ -250,3 +251,32 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await device.send_json({"type": "listen", "state": "stop"})
             self.assertEqual((await self.events.get())["type"], "input_audio_buffer.append")
             await device.close()
+
+
+class PacingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_audio_waits_for_speaking_and_resyncs_after_a_gap(self):
+        loop = asyncio.get_running_loop()
+        sent = []
+
+        class Socket:
+            closed = False
+
+            async def send_json(self, data):
+                sent.append((loop.time(), data["type"]))
+
+            async def send_bytes(self, data):
+                sent.append((loop.time(), "audio"))
+
+        device = Device(Socket(), {"version": 3}, "http://bridge/xiaozhi/vision")
+        await device.play(bytes(FRAME_BYTES * 2))
+        (started, kind), (first_audio, _) = sent[:2]
+        self.assertEqual(kind, "tts")
+        # The device discards audio that arrives before it has switched to speaking.
+        self.assertGreaterEqual(first_audio - started, SETTLE - 0.01)
+        await asyncio.sleep(2 * FRAME_MS / 1000 + 0.1)  # both frames have played; the device is quiet
+        await device.play(bytes(FRAME_BYTES))
+        # The quiet spell is not counted as playback, so truncation stays accurate.
+        self.assertLessEqual(device.played_samples(), 2 * SAMPLES + RATE // 50)
+        with self.assertLogs(level="INFO") as logs:
+            await device.stop()
+        self.assertIn("Speech paused 1 time(s)", logs.output[0])
