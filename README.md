@@ -61,7 +61,7 @@ The bridge listens on TCP port 12800. Use a trusted local network for the Mac an
 
 ## Customize the agent
 
-Add `--instructions-file personality.txt` to supply your own UTF-8 prompt to either backend. For example, “You are Miso, a bilingual desk companion. Answer briefly in the language I speak. Smile when greeting me and use your head tool when I ask you to look somewhere.”
+Add `--instructions-file personality.md` to supply your own UTF-8 prompt to either backend. For example, “You are Miso, a bilingual desk companion. Answer briefly in the language I speak. Smile when greeting me and use your head tool when I ask you to look somewhere.”
 
 | Agent tool | Device behavior |
 | --- | --- |
