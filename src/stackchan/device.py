@@ -98,6 +98,7 @@ class Device:
                     self.listening = False
                     yield "stop", None
                 elif kind == "abort":
+                    self.camera.pending = None  # a photo the interrupted turn asked for must not arrive later
                     yield "abort", None
                 elif kind == "goodbye":
                     return
@@ -122,12 +123,10 @@ class Device:
             await self.start_speaking()
             if self._clock is None:
                 await asyncio.sleep(self._started + SETTLE - loop.time())
-            if epoch != self._epoch:
-                break
-            now = loop.time()
-            if self._clock is None:
-                self._clock = now
-            elif (idle := now - self._clock - self.sent_samples / RATE) > 0:
+                if epoch != self._epoch:
+                    break
+                self._clock = loop.time()
+            elif (idle := loop.time() - self._clock - self.sent_samples / RATE) > 0:
                 self._clock += idle  # the device played everything and went quiet; this frame starts now
                 self._waited.append(idle)
             await self.ws.send_bytes(self.audio.encode(frame))

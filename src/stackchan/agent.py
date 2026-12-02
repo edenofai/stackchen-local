@@ -1,6 +1,5 @@
 """The local agent: LangChain on LM Studio, with SQLite memory and Tavily web search."""
 
-import base64
 import json
 import logging
 import os
@@ -12,7 +11,6 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 
 
-URL = "http://127.0.0.1:1234"
 MODEL = "qwen3.6-35b-a3b"  # matched against LM Studio's model ids, so -mlx and qwen/ variants both work
 SUMMARY = """You keep the long-term memory of StackChan, a desk robot companion. Rewrite the conversation
 below as a short summary to remember: who the user is, their name, preferences, plans and feelings, facts
@@ -49,10 +47,8 @@ def tavily_search():
     tavily = TavilySearch(max_results=3, include_answer=True)
 
     async def search(query):
-        if not isinstance(query, str) or not query.strip() or len(query) > 400:
-            return {"error": "Provide a short, specific search question."}
         try:
-            found = await tavily.ainvoke({"query": query.strip()})
+            found = await tavily.ainvoke({"query": query})
         except Exception as exc:  # network, quota, or API errors all mean "could not verify"
             logging.warning("Tavily search failed (%s)", type(exc).__name__)
             return {"error": "The web lookup failed. Tell the user you could not verify the answer."}
@@ -74,16 +70,15 @@ class Photo(AgentMiddleware):
 
     def __init__(self):
         super().__init__()
-        self.jpeg = None
+        self.url = None  # JPEG data URL
 
     async def awrap_model_call(self, request, handler):
         messages = list(request.messages)
-        if self.jpeg:
+        if self.url:
             for index in range(len(messages) - 1, -1, -1):
                 if isinstance(messages[index], ToolMessage) and messages[index].name == "take_photo":
-                    url = "data:image/jpeg;base64," + base64.b64encode(self.jpeg).decode("ascii")
                     messages.insert(index + 1, HumanMessage([{"type": "text", "text": "The photo you took:"},
-                                                             {"type": "image_url", "image_url": {"url": url}}]))
+                                                             {"type": "image_url", "image_url": {"url": self.url}}]))
                     break
         return await handler(request.override(messages=messages))
 
@@ -92,10 +87,10 @@ def tools(toolbox, photo):
     """Wrap the session's device tools (and search) as LangChain tools; one schema serves both modes."""
     def runner(name):  # LangChain inspects a real function, so no functools.partial here
         async def run(**args):
-            result, jpeg = await toolbox.call(name, json.dumps(args))
-            if jpeg is not None:
-                photo.jpeg = jpeg
-            return json.dumps(result)
+            result, image = await toolbox.call(name, json.dumps(args))
+            if image:
+                photo.url = image
+            return result  # LangChain serializes it without escaping non-ASCII, saving tokens on Chinese turns
         return run
 
     return [StructuredTool(name=spec["name"], description=spec["description"], args_schema=spec["parameters"],

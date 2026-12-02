@@ -8,7 +8,7 @@ SENTENCE = re.compile(r"[.!?;…]+[\"'”’)\]]*\s+|[。！？；…]+[”’�
 MARKUP = re.compile(r"</?think>|^\s*[-+•]\s+|[*_#`~|>]+|\[(.*?)\]\(.*?\)|[\[\]]"
                     r"|[\U0001F000-\U0001FAFF☀-➿️]")
 DEGREES = re.compile(r"\s*°\s*([CF]?)(?![A-Za-z])")
-HAN = re.compile(r"[㐀-鿿]")
+HAN = re.compile(r"[㐀-鿿豈-﫿]")  # CJK ideographs, including compatibility forms
 
 
 class Sentences:

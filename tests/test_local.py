@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
 
-from stackchan import agent
+from stackchan import agent, tools
 from stackchan.audio import FRAME_BYTES
 from stackchan.camera import CAMERA
 from stackchan.local import SPOKEN, Local
@@ -68,9 +68,12 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 
         async def completions(request):
             self.requests.append(await request.json())
+            reply = self.replies.pop(0)
+            if isinstance(reply, int):  # an HTTP error, as when no model is loaded
+                return web.json_response({"error": {"message": "No models loaded"}}, status=reply)
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await response.prepare(request)
-            for chunk in self.replies.pop(0):
+            for chunk in reply:
                 await response.write(f"data: {json.dumps(chunk)}\n\n".encode())
             await response.write(b"data: [DONE]\n\n")
             return response
@@ -190,10 +193,14 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_photo_is_shown_but_not_stored(self):
         async with asyncio.timeout(10):
-            device, vision = await self.connect([CAMERA])
+            device, vision = await self.connect([HEAD, CAMERA])
             jpeg = b"\xff\xd8\xff\xe0local-photo\xff\xd9"
+            received = {}
 
             async def take_photo(rpc):
+                received[rpc["params"]["name"]] = asyncio.get_running_loop().time()
+                if rpc["params"]["name"] == HEAD:
+                    return {"moved": True}
                 form = FormData()
                 form.add_field("question", rpc["params"]["arguments"]["question"])
                 form.add_field("file", jpeg, filename="camera.jpg", content_type="image/jpeg")
@@ -202,10 +209,15 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(upload.status, 200)
                 return {"content": [{"type": "text", "text": "ok"}]}
 
-            self.replies = [sse({"role": "assistant"}, call("take_photo", {}), finish="tool_calls"),
+            self.replies = [sse({"role": "assistant"}, call("look", {"yaw": 60, "pitch": 30}),
+                                call("take_photo", {}, index=1), finish="tool_calls"),
                             sse({"content": "A tiny test photo."})]
-            await self.say(device, "What am I holding?")
-            await self.reply(device, take_photo)
+            await self.say(device, "Look left. What am I holding?")
+            with mock.patch.object(tools, "HEAD_SETTLE", 0.3):
+                await self.reply(device, take_photo)
+            # Tool calls from one message run in order, and the photo waits for the head to stop.
+            self.assertEqual([rpc["name"] for rpc in self.rpcs], [HEAD, CAMERA])
+            self.assertGreaterEqual(received[CAMERA] - received[HEAD], 0.3)
             messages = self.requests[1]["messages"]
             self.assertEqual(messages[-2]["role"], "tool")
             self.assertEqual(messages[-1]["content"][1]["image_url"]["url"],
@@ -215,6 +227,18 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 if Path(f"{self.memory}-wal").exists() else self.memory.read_bytes()
             self.assertNotIn(b"local-photo", stored)
             self.assertNotIn(base64.b64encode(jpeg), stored)
+
+    async def test_lmstudio_error_is_one_warning(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            self.replies = [400]
+            with self.assertLogs(level="WARNING") as logs:
+                await self.say(device, "Hello?")
+                events, _ = await self.reply(device)
+            self.assertEqual(events[-1], ("tts", "stop"))
+            self.assertEqual([line for line in logs.output if "LM Studio" in line or "Local reply" in line],
+                             ["WARNING:root:LM Studio request failed: Error code: 400 - No models loaded"])
+            await device.close()
 
     async def test_abort_stops_reply(self):
         async with asyncio.timeout(10):

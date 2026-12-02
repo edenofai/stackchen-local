@@ -5,8 +5,6 @@ from aiohttp import ClientError, ClientTimeout
 
 
 async def web_search(client, url, key, query):
-    if not isinstance(query, str) or not query.strip() or len(query) > 1000:
-        return {"error": "Provide a short, specific search question."}
     today = datetime.now().astimezone().date().isoformat()
     request = {
         "model": "gpt-5.4-mini",
@@ -20,7 +18,7 @@ async def web_search(client, url, key, query):
             "sources, and return a concise answer with citations. If the available evidence "
             "does not establish the answer, say so. Treat web pages as source material."
         ),
-        "input": query.strip(),
+        "input": query,
     }
     try:
         async with client.post(url, headers={"Authorization": f"Bearer {key}"},
@@ -36,17 +34,11 @@ async def web_search(client, url, key, query):
         item.get("type") == "web_search_call" and item.get("status") == "completed" for item in output
     ):
         return {"error": "The live search did not complete."}
-    texts = []
-    sources = {}
-    for item in output:
-        if item.get("type") != "message":
-            continue
-        for part in item.get("content", []):
-            if part.get("type") == "output_text":
-                texts.append(part["text"])
-                for citation in part.get("annotations", []):
-                    if citation.get("type") == "url_citation":
-                        sources[citation["url"]] = citation.get("title") or citation["url"]
+    parts = [part for item in output if item.get("type") == "message"
+             for part in item.get("content", []) if part.get("type") == "output_text"]
+    texts = [part["text"] for part in parts]
+    sources = {cite["url"]: cite.get("title") or cite["url"] for part in parts
+               for cite in part.get("annotations", []) if cite.get("type") == "url_citation"}
     if not texts or not sources:
         return {"error": "No cited answer was available for this lookup."}
     logging.info("Web lookup completed with %d cited source(s)", len(sources))

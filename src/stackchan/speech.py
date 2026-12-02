@@ -2,26 +2,25 @@
 
 import asyncio
 import logging
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
+from .sentences import HAN
+from .vad import RATE as MIC_RATE
 
-MODELS = Path("models")
+
 ASR = "mlx-community/Qwen3-ASR-0.6B-8bit"
 TTS = "mlx-community/Kokoro-82M-bf16"
-# Kokoro language code for each language Qwen3-ASR reports, and the voice for each code.
-LANGUAGES = {"english": "a", "chinese": "z", "cantonese": "z", "spanish": "e", "french": "f",
-             "italian": "i", "portuguese": "p"}
-VOICES = {"a": "af_heart", "b": "bf_emma", "z": "zf_xiaobei", "e": "ef_dora", "f": "ff_siwis",
-          "i": "if_sara", "p": "pf_dora", "h": "hf_alpha"}
-HAN = re.compile(r"[㐀-鿿豈-﫿]")
+# Kokoro language code for each non-English language Qwen3-ASR reports (Mandarin is chosen from the
+# reply text instead), and the voice for each code.
+LANGUAGES = {"spanish": "e", "french": "f", "italian": "i", "portuguese": "p"}
+VOICES = {"a": "af_heart", "z": "zf_xiaobei", "e": "ef_dora", "f": "ff_siwis", "i": "if_sara", "p": "pf_dora"}
 
 
-def local_model(repo, root=MODELS):
+def local_model(repo, root):
     """Return models/<name>, downloading the Hugging Face repo there on first use."""
     path = root / repo.rsplit("/", 1)[-1]
     if not (path / "config.json").exists() or not any(path.glob("*.safetensors")):
@@ -33,17 +32,14 @@ def local_model(repo, root=MODELS):
 
 def kokoro_language(text, language):
     """Pick Kokoro's G2P from the reply text, falling back on the language the user spoke."""
-    if HAN.search(text):
-        return "z"
-    code = LANGUAGES.get(language, "a")
-    return "a" if code == "z" else code
+    return "z" if HAN.search(text) else LANGUAGES.get(language, "a")
 
 
 class Speech:
-    mic_rate = 16000
+    mic_rate = MIC_RATE  # the endpointer cuts utterances at this rate, and Qwen3-ASR expects it
 
-    def __init__(self, root=MODELS, asr=ASR, tts=TTS, voice=None):
-        self.root, self.asr_repo, self.tts_repo = Path(root), asr, tts
+    def __init__(self, root, voice=None):
+        self.root = Path(root)
         self.voices = {**VOICES, **({voice[0]: voice} if voice else {})}
         # MLX streams belong to the thread that made them, so every model call runs on one thread.
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="mlx")
@@ -69,8 +65,8 @@ class Speech:
         started = time.perf_counter()
         # Kokoro's espeak fallback logs a note per unknown word and resets its level, so detach it instead.
         logging.getLogger("phonemizer").propagate = False
-        self.asr = load_asr(str(local_model(self.asr_repo, self.root)))
-        self.tts = load_tts(str(local_model(self.tts_repo, self.root)))
+        self.asr = load_asr(str(local_model(ASR, self.root)))
+        self.tts = load_tts(str(local_model(TTS, self.root)))
         # Compile kernels and load the English and Mandarin G2P now so the first turn is fast.
         self._transcribe(bytes(self.mic_rate))
         self._synthesize("Hello.", "english")

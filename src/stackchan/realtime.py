@@ -14,18 +14,19 @@ from .tools import Toolbox
 
 
 MODEL = "gpt-realtime-2.1"
-PUSH_TO_TALK_TAIL = bytes(RATE * 2 * 7 // 10)  # silence so server VAD can close a cut-off turn
 
 
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
+PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * 7 // 10))  # silence so server VAD can close a cut-off turn
+
+
 class Realtime:
-    name = "OpenAI Realtime"
     mic_rate = RATE
 
-    def __init__(self, key, model=MODEL, instructions="", api_url="wss://api.openai.com/v1/realtime",
+    def __init__(self, key, model, instructions, api_url="wss://api.openai.com/v1/realtime",
                  responses_url="https://api.openai.com/v1/responses"):
         self.key, self.model, self.instructions = key, model, instructions
         self.api_url, self.responses_url = api_url, responses_url
@@ -51,7 +52,6 @@ class Conversation:
         self.response_id = None
         self.cancelled_id = None
         self.item_id = None
-        self.item_start = 0
 
     async def configure(self, instructions):
         pcm = {"type": "audio/pcm", "rate": RATE}
@@ -68,8 +68,7 @@ class Conversation:
         return [{"type": "function", **tool} for tool in self.toolbox.specs()]
 
     async def enable_device_tools(self):
-        if self.device.has_mcp:
-            await self.device.discover()
+        if await self.device.discover():
             await self.api.send_json({"type": "session.update",
                                       "session": {"type": "realtime", "tools": self.tools()}})
 
@@ -77,12 +76,11 @@ class Conversation:
         if not self.response_id or self.cancelled_id == self.response_id:
             return
         self.cancelled_id = self.response_id
-        self.device.camera.pending = None
         await self.api.send_json({"type": "response.cancel", "response_id": self.response_id})
         if self.item_id:
-            played = max(0, self.device.played_samples() - self.item_start)
-            await self.api.send_json({"type": "conversation.item.truncate", "item_id": self.item_id,
-                                      "content_index": 0, "audio_end_ms": played * 1000 // RATE})
+            # Each audio item ends with device.stop(), so the device's playback clock starts with this item.
+            await self.api.send_json({"type": "conversation.item.truncate", "item_id": self.item_id, "content_index": 0,
+                                      "audio_end_ms": self.device.played_samples() * 1000 // RATE})
         await self.device.stop()
 
     async def read_device(self):
@@ -90,34 +88,31 @@ class Conversation:
             if kind == "audio":
                 await self.api.send_json({"type": "input_audio_buffer.append", "audio": b64(data)})
             elif kind == "stop":
-                await self.api.send_json({"type": "input_audio_buffer.append", "audio": b64(PUSH_TO_TALK_TAIL)})
+                await self.api.send_json({"type": "input_audio_buffer.append", "audio": PUSH_TO_TALK_TAIL})
             elif kind == "abort":
                 await self.interrupt()
 
     async def play(self, event, final=False):
         if event["response_id"] == self.cancelled_id:
             return
-        if self.item_id != event["item_id"]:
-            self.item_id = event["item_id"]
-            self.item_start = self.device.sent_samples if self.device.speaking else 0
+        self.item_id = event["item_id"]
         await self.device.play(base64.b64decode(event.get("delta", "")), final=final)
 
-    async def call_tools(self, response):
-        for call in (item for item in response["output"] if item["type"] == "function_call"):
-            result, jpeg = {"error": "Request interrupted"}, None
-            if response["id"] != self.cancelled_id:
-                result, jpeg = await self.toolbox.call(call["name"], call["arguments"])
-            if jpeg is not None:
-                if response["id"] == self.cancelled_id:
-                    result = {"error": "Camera request interrupted"}
-                else:
-                    await self.api.send_json({"type": "conversation.item.create", "item": {
-                        "type": "message", "role": "user", "content": [
-                            {"type": "input_image", "image_url": "data:image/jpeg;base64," + b64(jpeg)}]}})
-                    logging.info("Forwarded requested camera photo to Realtime")
+    async def call_tools(self, response_id, calls):
+        for call in calls:
+            result, image = {"error": "Request interrupted"}, None
+            if response_id != self.cancelled_id:
+                result, image = await self.toolbox.call(call["name"], call["arguments"])
+            if image and response_id == self.cancelled_id:  # aborted while the head was still settling
+                result = {"error": "Camera request interrupted"}
+            elif image:
+                await self.api.send_json({"type": "conversation.item.create", "item": {
+                    "type": "message", "role": "user", "content": [{"type": "input_image", "image_url": image}]}})
+                logging.info("Forwarded requested camera photo to Realtime")
             await self.api.send_json({"type": "conversation.item.create", "item": {
-                "type": "function_call_output", "call_id": call["call_id"], "output": json.dumps(result)}})
-        if response["id"] != self.cancelled_id:
+                "type": "function_call_output", "call_id": call["call_id"],
+                "output": json.dumps(result, ensure_ascii=False)}})
+        if response_id != self.cancelled_id:
             await self.api.send_json({"type": "response.create"})
 
     async def read_api(self):
@@ -139,9 +134,9 @@ class Conversation:
                 response = event["response"]
                 if response["status"] == "failed":
                     raise RuntimeError(f"Response failed: {response.get('status_details')}")
-                if (response["status"] == "completed" and response["id"] != self.cancelled_id
-                        and any(item["type"] == "function_call" for item in response["output"])):
-                    await self.call_tools(response)
+                calls = [item for item in response["output"] if item["type"] == "function_call"]
+                if calls and response["status"] == "completed" and response["id"] != self.cancelled_id:
+                    await self.call_tools(response["id"], calls)
                 self.response_id = None
                 await self.device.stop()
             elif kind == "error":

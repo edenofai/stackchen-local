@@ -19,9 +19,9 @@ class Audio:
         if version not in (1, 2, 3):
             raise ValueError("Unsupported XiaoZhi protocol version")
         self.version = version
-        self.mic_rate = mic_rate
         # Opus decodes the 16 kHz microphone stream directly at whatever rate the backend wants.
         self.decoder = opus.Decoder(mic_rate, 1)
+        self.max_samples = mic_rate * 120 // 1000  # room for Opus's longest (120 ms) packet
         self.encoder = opus.Encoder(RATE, 1, "voip")
         self.timestamp = 0
 
@@ -38,7 +38,7 @@ class Audio:
             kind, size = 0, len(packet)
         if kind or not size or size != len(packet):
             raise ValueError("Invalid Opus packet")
-        return self.decoder.decode(packet, self.mic_rate * 120 // 1000)
+        return self.decoder.decode(packet, self.max_samples)
 
     def encode(self, pcm):
         payload = self.encoder.encode(pcm, SAMPLES)

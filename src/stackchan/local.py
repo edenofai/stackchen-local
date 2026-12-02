@@ -8,6 +8,7 @@ import time
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from openai import APIError
 
 from . import agent
 from .sentences import Sentences
@@ -21,9 +22,7 @@ STEPS = 12  # graph steps per reply: about five model calls with tool rounds bet
 
 
 class Local:
-    name = "local"
-
-    def __init__(self, speech, instructions="", model=agent.MODEL, url=agent.URL, memory="memory.sqlite"):
+    def __init__(self, speech, instructions, model, url, memory):
         self.speech, self.instructions, self.model, self.url, self.memory_path = speech, instructions, model, url, memory
         self.mic_rate = speech.mic_rate
         self.stack = contextlib.AsyncExitStack()
@@ -60,8 +59,9 @@ class Conversation:
         self.toolbox = Toolbox(device, backend.search)
         self.photo = agent.Photo()
         self.system = "\n\n".join([self.toolbox.instructions(backend.instructions), SPOKEN])
-        # Memory is kept per robot, so it survives reconnects and restarts.
-        self.config = {"configurable": {"thread_id": device.id}, "recursion_limit": STEPS}
+        # Memory is kept per robot, so it survives reconnects and restarts. One message's tool calls run
+        # one at a time, in order, so a photo is taken after the head turn asked for with it.
+        self.config = {"configurable": {"thread_id": device.id}, "recursion_limit": STEPS, "max_concurrency": 1}
         self.vad = Endpointer()
         self.reply = None
 
@@ -91,7 +91,6 @@ class Conversation:
             await asyncio.gather(self.reply, return_exceptions=True)
             self.reply = None
             await agent.close_interrupted_calls(self.agent(), self.config)
-        self.device.camera.pending = None
         await self.device.stop()
 
     async def answer(self, speech, heard_at, previous=None):
@@ -120,7 +119,7 @@ class Conversation:
             finally:
                 writer.cancel()
             await self.device.play(b"", final=True)
-        except (ClientError, ConnectionError, TimeoutError) as exc:
+        except (APIError, ClientError, ConnectionError, TimeoutError) as exc:  # APIError: LM Studio down or refusing
             logging.warning("LM Studio request failed: %s", str(exc) or type(exc).__name__)
             await self.device.stop()
         except Exception:  # keep the session alive for the next turn
@@ -132,12 +131,17 @@ class Conversation:
 
     async def think(self, text, language, voiced):
         """Stream the agent's reply, voicing each sentence as soon as it is complete."""
-        speech = self.backend.speech
+        speech, lines = self.backend.speech, asyncio.Queue()
 
-        async def say(sentences):
-            for sentence in sentences:
+        async def voice():  # in its own task: LangGraph only starts a tool step once the stream is read again
+            while (sentence := await lines.get()) is not None:
                 await voiced.put((sentence, await speech.synthesize(sentence, language)))
 
+        def say(sentences):
+            for sentence in sentences:
+                lines.put_nowait(sentence)
+
+        voicer = asyncio.create_task(voice())
         try:
             sentences, message = Sentences(), None
             async for chunk, meta in self.agent().astream({"messages": [HumanMessage(text)]}, self.config,
@@ -145,11 +149,14 @@ class Conversation:
                 if meta.get("langgraph_node") != "model" or not isinstance(chunk, AIMessageChunk):
                     continue
                 if chunk.id != message:  # a new model call after tools: finish the previous one's words
-                    await say(sentences.flush())
+                    say(sentences.flush())
                     message = chunk.id
-                await say(sentences.feed(chunk.text))
+                say(sentences.feed(chunk.text))
                 if chunk.tool_call_chunks:  # words before a tool call are complete: say them while it runs
-                    await say(sentences.flush())
-            await say(sentences.flush())
+                    say(sentences.flush())
+            say(sentences.flush())
+            lines.put_nowait(None)
+            await voicer
         finally:
+            voicer.cancel()
             voiced.put_nowait(None)
