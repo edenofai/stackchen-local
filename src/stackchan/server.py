@@ -1,0 +1,86 @@
+"""XiaoZhi-compatible HTTP and WebSocket endpoints. A backend turns each device session into a conversation."""
+
+import hmac
+import logging
+
+from aiohttp import ClientError, WSMsgType, web
+from yarl import URL
+
+from .device import Device
+
+
+def make_app(token, backend):
+    """backend provides mic_rate, async start(), async stop() and async session(device)."""
+    cameras = {}
+
+    async def bootstrap(request):
+        if not hmac.compare_digest(request.match_info["token"].encode(), token.encode()):
+            raise web.HTTPNotFound()
+        return web.json_response({"websocket": {
+            "url": f"ws://{request.host}/xiaozhi/ws", "version": 3, "token": token,
+        }})
+
+    async def connect(request):
+        auth = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+            raise web.HTTPUnauthorized()
+        ws = web.WebSocketResponse(max_msg_size=1024 * 1024)
+        await ws.prepare(request)
+        device = None
+        try:
+            message = await ws.receive(timeout=10)
+            if message.type != WSMsgType.TEXT:
+                raise ValueError("Expected a XiaoZhi hello")
+            hello = message.json()
+            if (hello.get("type") != "hello" or hello.get("transport") != "websocket"
+                    or hello.get("audio_params", {}).get("format") != "opus"
+                    or hello["audio_params"].get("channels", 1) != 1):
+                raise ValueError("Expected a WebSocket hello with mono Opus audio")
+            # Some device WebSocket clients omit the nondefault port from Host.
+            host, port, *_ = request.transport.get_extra_info("sockname")
+            vision_url = URL.build(scheme="http", host=host, port=port, path="/xiaozhi/vision")
+            device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"))
+            cameras[device.session_id] = device.camera
+            await device.hello()
+            await backend.session(device)
+        except (TimeoutError, ValueError, KeyError, ClientError, RuntimeError, OSError) as exc:
+            logging.warning("Voice session ended: %s", exc)
+            await ws.close(code=1011, message=b"Voice session failed; check the bridge log")
+        finally:
+            if device is not None:
+                cameras.pop(device.session_id, None)
+            await ws.close()
+        return ws
+
+    async def upload_photo(request):
+        camera = cameras.get(request.match_info["session"])
+        if camera is None:
+            raise web.HTTPNotFound()
+        try:
+            return await camera.upload(request)
+        except web.HTTPException as exc:
+            logging.warning("Camera upload rejected (HTTP %d)", exc.status)
+            raise
+        except TimeoutError:
+            logging.warning("Camera upload timed out after receiving %d bytes", request.content.total_bytes)
+            raise web.HTTPRequestTimeout() from None
+        except ConnectionResetError:
+            logging.warning("Device disconnected during photo upload after %d bytes", request.content.total_bytes)
+            raise web.HTTPBadRequest(text="Incomplete camera upload") from None
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid multipart upload") from None
+
+    async def start(app):
+        await backend.start()
+
+    async def stop(app):
+        await backend.stop()
+
+    app = web.Application()
+    app.on_startup.append(start)
+    app.on_cleanup.append(stop)
+    for method in ("GET", "POST"):
+        app.router.add_route(method, "/xiaozhi/ota/{token}", bootstrap)
+    app.router.add_get("/xiaozhi/ws", connect)
+    app.router.add_post("/xiaozhi/vision/{session}", upload_photo)
+    return app

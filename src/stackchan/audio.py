@@ -1,22 +1,24 @@
-"""Translate XiaoZhi's mono Opus packets to OpenAI's 24 kHz PCM."""
+"""XiaoZhi Opus framing: mono microphone packets in, 24 kHz speaker frames out."""
 
 import struct
 
 import opuslib_next as opus
 
 
-RATE = 24000
+RATE = 24000  # speaker rate; OpenAI Realtime PCM and Kokoro both produce 24 kHz
 FRAME_MS = 60
 SAMPLES = RATE * FRAME_MS // 1000
 FRAME_BYTES = SAMPLES * 2
 
 
 class Audio:
-    def __init__(self, version):
+    def __init__(self, version, mic_rate=RATE):
         if version not in (1, 2, 3):
             raise ValueError("Unsupported XiaoZhi protocol version")
         self.version = version
-        self.decoder = opus.Decoder(RATE, 1)
+        self.mic_rate = mic_rate
+        # Opus decodes the 16 kHz microphone stream directly at whatever rate the backend wants.
+        self.decoder = opus.Decoder(mic_rate, 1)
         self.encoder = opus.Encoder(RATE, 1, "voip")
         self.timestamp = 0
 
@@ -33,8 +35,7 @@ class Audio:
             kind, size = 0, len(packet)
         if kind or not size or size != len(packet):
             raise ValueError("Invalid Opus packet")
-        # Opus can decode a 16 kHz microphone stream directly at 24 kHz.
-        return self.decoder.decode(packet, RATE * 120 // 1000)
+        return self.decoder.decode(packet, self.mic_rate * 120 // 1000)
 
     def encode(self, pcm):
         payload = self.encoder.encode(pcm, SAMPLES)

@@ -1,12 +1,30 @@
 [project]
 name = "stackchan"
-version = "0.1.0"
-description = "OpenAI Realtime voice and expression control for M5Stack StackChan"
+version = "0.2.0"
+description = "Voice, expression, and camera agent for M5Stack StackChan: OpenAI Realtime or fully local on Apple Silicon"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "aiohttp>=3.14.5",
     "opuslib-next>=1.3.2",
+]
+
+[project.optional-dependencies]
+# On-device mode: Qwen3-ASR and Kokoro on MLX, LM Studio for reasoning.
+local = [
+    # Released from github.com/Neywa-Labs/mlx-audio (formerly Blaizzy/mlx-audio); 0.6.9 includes Qwen3-ASR.
+    "mlx-audio>=0.6.9",
+    "misaki==0.9.4",
+    "en-core-web-sm",
+    "webrtcvad-wheels>=2.0.14",
+    "numpy>=2.5",
+    "huggingface-hub>=2.5",
+    # Agent: LangChain over LM Studio's OpenAI-compatible server, SQLite memory, and Tavily
+    # web search (free for 1,000 searches a month). Realtime mode keeps OpenAI's web search.
+    "langchain>=1.5.2",
+    "langchain-openai>=1.8.5",
+    "langgraph-checkpoint-sqlite>=3.1.3",
+    "langchain-tavily>=0.2.18",
 ]
 
 [project.scripts]
@@ -15,3 +33,24 @@ stackchan = "stackchan:main"
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+# Domestic PyPI mirror: about 150x faster than pypi.org from this network. Delete to use pypi.org.
+[[tool.uv.index]]
+name = "aliyun"
+url = "https://mirrors.aliyun.com/pypi/simple"
+default = true
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+
+# Kokoro's G2P. misaki 0.9.4 caps Python below 3.13, and its [en] extra pulls in
+# torch through spacy-curated-transformers, which only the unused transformer G2P
+# needs. This keeps its English, espeak, and Mandarin requirements.
+[[tool.uv.dependency-metadata]]
+name = "misaki"
+version = "0.9.4"
+requires-python = ">=3.8"
+requires-dist = [
+    "addict", "regex", "numpy", "espeakng-loader", "num2words", "phonemizer-fork", "spacy",
+    "cn2an", "jieba", "ordered-set", "pypinyin", "pypinyin-dict",
+]

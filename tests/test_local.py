@@ -1,0 +1,289 @@
+import asyncio
+import base64
+import json
+import os
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from aiohttp import FormData, WSMsgType, web
+from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
+import opuslib_next as opus
+
+from stackchan import agent
+from stackchan.audio import FRAME_BYTES
+from stackchan.camera import CAMERA
+from stackchan.local import SPOKEN, Local
+from stackchan.sentences import Sentences
+from stackchan.server import make_app
+from stackchan.speech import kokoro_language
+from stackchan.tools import HEAD
+from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
+
+
+class FakeSpeech:
+    """Stands in for Qwen3-ASR and Kokoro so the pipeline runs without models."""
+    mic_rate = 16000
+
+    def __init__(self):
+        self.transcripts, self.heard, self.spoken = [], [], []
+
+    async def load(self):
+        pass
+
+    async def transcribe(self, pcm):
+        self.heard.append(len(pcm))
+        return self.transcripts.pop(0), "english"
+
+    async def synthesize(self, text, language):
+        self.spoken.append((text, language))
+        return bytes(FRAME_BYTES * 2)
+
+
+def sse(*deltas, finish="stop"):
+    """One OpenAI-style streamed completion."""
+    chunks = [{"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 0, "model": "test-model",
+               "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
+    chunks[-1]["choices"][0]["finish_reason"] = finish
+    return chunks
+
+
+def call(name, arguments, index=0):
+    return {"tool_calls": [{"index": index, "id": f"call-{name}", "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+
+
+class LocalTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("TAVILY_API_KEY", None)
+        self.memory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memory.sqlite"
+        self.requests, self.replies, self.rpcs = [], [], []
+
+        async def models(request):
+            return web.json_response({"data": [{"id": "lmstudio/test-model-mlx"}]})
+
+        async def completions(request):
+            self.requests.append(await request.json())
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            for chunk in self.replies.pop(0):
+                await response.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            await response.write(b"data: [DONE]\n\n")
+            return response
+
+        lmstudio = web.Application()
+        lmstudio.router.add_get("/v1/models", models)
+        lmstudio.router.add_post("/v1/chat/completions", completions)
+        mock_server = TestServer(lmstudio)
+        await mock_server.start_server()
+        self.addAsyncCleanup(mock_server.close)
+        self.speech = FakeSpeech()
+        backend = Local(self.speech, "Test prompt", "test-model", str(mock_server.make_url("")).rstrip("/"), self.memory)
+        self.client = TestClient(TestServer(make_app("robot-secret", backend)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def connect(self, tools, device_id="robot-1"):
+        device = await self.client.ws_connect("/xiaozhi/ws", headers={
+            "Authorization": "Bearer robot-secret", "Device-Id": device_id})
+        await device.send_json({"type": "hello", "transport": "websocket", "version": 3,
+                                "audio_params": {"format": "opus", "channels": 1, "sample_rate": 16000},
+                                "features": {"mcp": True}})
+        self.assertEqual((await device.receive_json())["audio_params"]["sample_rate"], 24000)
+        init = (await device.receive_json())["payload"]
+        await device.send_json({"type": "mcp", "payload": {"id": init["id"], "result": {}}})
+        listing = (await device.receive_json())["payload"]
+        await device.send_json({"type": "mcp", "payload": {"id": listing["id"], "result": {
+            "tools": [{"name": name} for name in tools]}}})
+        return device, init["params"]["capabilities"]["vision"]
+
+    async def say(self, device, transcript):
+        """Push-to-talk one utterance; the fake ASR hears the transcript."""
+        self.speech.transcripts.append(transcript)
+        mic = opus.Encoder(16000, 1, "voip")
+        await device.send_json({"type": "listen", "state": "start", "mode": "manual"})
+        for _ in range(5):
+            packet = mic.encode(bytes(1920), 960)
+            await device.send_bytes(struct.pack("!BBH", 0, 0, len(packet)) + packet)
+        await device.send_json({"type": "listen", "state": "stop"})
+
+    async def reply(self, device, on_rpc=None):
+        """Collect device messages until StackChan stops talking; on_rpc answers device tool calls."""
+        events, frames = [], 0
+        while True:
+            message = await device.receive()
+            if message.type == WSMsgType.BINARY:
+                frames += 1
+                continue
+            event = message.json()
+            if event["type"] == "mcp":
+                self.rpcs.append(event["payload"]["params"])
+                result = await on_rpc(event["payload"]) if on_rpc else {"moved": True}
+                await device.send_json({"type": "mcp", "payload": {"id": event["payload"]["id"], "result": result}})
+            events.append((event["type"], event.get("state") or event.get("text") or event.get("emotion")))
+            if event == {**event, "type": "tts", "state": "stop"}:
+                return events, frames
+
+    async def test_tools_streamed_speech_and_memory(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([HEAD])
+            self.replies = [
+                sse({"role": "assistant", "content": "Hi there!"}, call("show_emotion", {"emotion": "happy"}),
+                    call("look", {"yaw": -20, "pitch": 10}, index=1), finish="tool_calls"),
+                sse({"content": "I looked "}, {"content": "**left**."}),
+            ]
+            await self.say(device, "Hello! Look left.")
+            events, frames = await self.reply(device)
+            self.assertEqual(events[:2], [("stt", "Hello! Look left."), ("tts", "start")])
+            # The greeting plays while the face changes and the head turns.
+            self.assertEqual(sorted(events[2:]), [("llm", "happy"), ("mcp", None), ("tts", "sentence_start"),
+                                                  ("tts", "sentence_start"), ("tts", "stop")])
+            self.assertEqual(events[-2:], [("tts", "sentence_start"), ("tts", "stop")])
+            self.assertEqual(self.speech.spoken, [("Hi there!", "english"), ("I looked left.", "english")])
+            self.assertEqual(frames, 4)
+            self.assertEqual(self.rpcs, [{"name": HEAD, "arguments": {"yaw": -20, "pitch": 10, "speed": 150}}])
+
+            first, second = self.requests
+            self.assertEqual(first["model"], "lmstudio/test-model-mlx")  # matched from LM Studio's list
+            self.assertEqual(first["reasoning_effort"], "none")
+            self.assertEqual([t["function"]["name"] for t in first["tools"]], ["show_emotion", "look"])
+            system = first["messages"][0]["content"]
+            self.assertTrue(all(part in system for part in ("Test prompt", SPOKEN)))
+            results = [(m["role"], json.loads(m["content"])) for m in second["messages"][-2:]]
+            self.assertEqual(results, [("tool", {"sent": "happy"}), ("tool", {"moved": True})])
+            await device.close()
+
+            # A new connection from the same robot remembers the conversation.
+            device, _ = await self.connect([HEAD])
+            self.replies = [sse({"content": "You said hello."})]
+            await self.say(device, "What did I say?")
+            await self.reply(device)
+            history = [(m["role"], m.get("content")) for m in self.requests[2]["messages"]]
+            self.assertIn(("user", "Hello! Look left."), history)
+            self.assertIn(("assistant", "I looked **left**."), history)
+            self.assertEqual(history[-1], ("user", "What did I say?"))
+            await device.close()
+
+    async def test_interrupted_tool_call_is_closed_in_memory(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([HEAD])
+            self.replies = [sse({"role": "assistant"}, call("look", {"yaw": 30, "pitch": 40}), finish="tool_calls")]
+            await self.say(device, "Look right.")
+            self.assertEqual((await device.receive_json())["type"], "stt")
+            self.assertEqual((await device.receive_json())["state"], "start")
+            self.assertEqual((await device.receive_json())["payload"]["params"]["name"], HEAD)  # never answered
+            await device.send_json({"type": "abort"})
+            self.assertEqual((await device.receive_json())["state"], "stop")
+
+            self.replies = [sse({"content": "Okay."})]
+            await self.say(device, "Never mind.")
+            await self.reply(device)
+            messages = self.requests[1]["messages"]
+            self.assertEqual(messages[-3]["tool_calls"][0]["function"]["name"], "look")
+            self.assertEqual((messages[-2]["role"], messages[-2]["content"]), ("tool", "Interrupted by the user."))
+            self.assertEqual(messages[-1], {"role": "user", "content": "Never mind."})
+            await device.close()
+
+    async def test_photo_is_shown_but_not_stored(self):
+        async with asyncio.timeout(10):
+            device, vision = await self.connect([CAMERA])
+            jpeg = b"\xff\xd8\xff\xe0local-photo\xff\xd9"
+
+            async def take_photo(rpc):
+                form = FormData()
+                form.add_field("question", rpc["params"]["arguments"]["question"])
+                form.add_field("file", jpeg, filename="camera.jpg", content_type="image/jpeg")
+                upload = await self.client.post(URL(vision["url"]).path, data=form,
+                                                headers={"Authorization": "Bearer " + vision["token"]})
+                self.assertEqual(upload.status, 200)
+                return {"content": [{"type": "text", "text": "ok"}]}
+
+            self.replies = [sse({"role": "assistant"}, call("take_photo", {}), finish="tool_calls"),
+                            sse({"content": "A tiny test photo."})]
+            await self.say(device, "What am I holding?")
+            await self.reply(device, take_photo)
+            messages = self.requests[1]["messages"]
+            self.assertEqual(messages[-2]["role"], "tool")
+            self.assertEqual(messages[-1]["content"][1]["image_url"]["url"],
+                             "data:image/jpeg;base64," + base64.b64encode(jpeg).decode())
+            await device.close()
+            stored = self.memory.read_bytes() + Path(f"{self.memory}-wal").read_bytes() \
+                if Path(f"{self.memory}-wal").exists() else self.memory.read_bytes()
+            self.assertNotIn(b"local-photo", stored)
+            self.assertNotIn(base64.b64encode(jpeg), stored)
+
+    async def test_abort_stops_reply(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            self.replies = [sse(*({"content": f"Sentence {n}. "} for n in range(12)))]
+            await self.say(device, "Tell me a long story.")
+            self.assertEqual((await device.receive_json())["type"], "stt")
+            self.assertEqual((await device.receive_json())["state"], "start")
+            self.assertEqual((await device.receive_json())["state"], "sentence_start")
+            await device.receive_bytes()
+            await device.send_json({"type": "abort"})
+            _, frames = await self.reply(device)
+            self.assertLess(frames, 23)
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(device.receive(), 0.4)
+            await device.close()
+
+
+class TavilyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_search_is_trimmed_and_fails_softly(self):
+        from langchain_tavily import TavilySearch
+        with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}):
+            found = {"answer": "Rain.", "results": [{"title": f"T{n}", "url": f"https://e.org/{n}",
+                                                     "content": "x" * 900, "score": 0.9} for n in range(5)]}
+            with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value=found)) as invoke:
+                result = await agent.tavily_search()("weather in Shanghai today")
+            invoke.assert_awaited_once_with({"query": "weather in Shanghai today"})
+            self.assertEqual(result, {"answer": "Rain.", "note": agent.BRIEF, "sources": [  # no excerpts to read aloud
+                {"title": f"T{n}", "url": f"https://e.org/{n}"} for n in range(3)]})
+            with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value={**found, "answer": None})):
+                result = await agent.tavily_search()("weather in Shanghai today")
+            self.assertEqual([len(s["content"]) for s in result["sources"]], [300, 300, 300])
+            with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(side_effect=RuntimeError("quota"))):
+                self.assertIn("error", await agent.tavily_search()("anything"))
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertIsNone(agent.tavily_search())
+
+
+class PartsTest(unittest.TestCase):
+    def test_sentences(self):
+        splitter = Sentences()
+        self.assertEqual(splitter.feed("It costs 3.5 dollars. Want"), ["It costs 3.5 dollars."])
+        self.assertEqual(splitter.feed(" one?\n- **Yes**, "), ["Want one?"])
+        self.assertEqual(splitter.feed("please.\n你好！🤖今天"), ["Yes, please.", "你好！"])
+        self.assertEqual(splitter.flush(), ["今天"])
+        self.assertEqual(splitter.feed("[hello there.] ") + splitter.flush(), ["hello there."])
+
+    def test_degrees_are_spoken(self):
+        self.assertEqual(Sentences().feed("It is 18.8°C (65°F) today. Turn 90° left. "),
+                         ["It is 18.8 degrees Celsius (65 degrees Fahrenheit) today.", "Turn 90 degrees left."])
+        self.assertEqual(Sentences().feed("上海今天18°C。"), ["上海今天18摄氏度。"])
+
+    def test_pick_model(self):
+        available = ["qwen3.6-35b-a3b-mlx", "qwen/qwen3.8-27b"]
+        self.assertEqual(agent.pick_model(available, "qwen3.6-35b-a3b"), "qwen3.6-35b-a3b-mlx")
+        self.assertEqual(agent.pick_model(available, "qwen/qwen3.8-27b"), "qwen/qwen3.8-27b")
+        self.assertEqual(agent.pick_model(available, "missing"), "missing")
+
+    def test_kokoro_language(self):
+        self.assertEqual(kokoro_language("Hello", "english"), "a")
+        self.assertEqual(kokoro_language("你好", "english"), "z")
+        self.assertEqual(kokoro_language("OK", "chinese"), "a")
+        self.assertEqual(kokoro_language("Hola", "spanish"), "e")
+        self.assertEqual(kokoro_language("Hallo", "german"), "a")
+
+    def test_endpointer(self):
+        vad = Endpointer()
+        self.assertIsNone(vad.feed(bytes(VAD_FRAME * 100)))  # silence never opens a turn
+        self.assertIsNone(vad.flush())
+        vad.reset(manual=True)
+        self.assertIsNone(vad.feed(bytes(VAD_FRAME * 3 + 10)))
+        self.assertEqual(len(vad.flush()), VAD_FRAME * 3)

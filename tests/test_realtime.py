@@ -4,15 +4,17 @@ import json
 import struct
 import unittest
 
-from aiohttp import FormData, web
+from aiohttp import FormData, WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
 
-from stackchan import make_app
-from stackchan.agent import HEAD, MODEL
 from stackchan.audio import Audio, FRAME_BYTES, RATE, SAMPLES
 from stackchan.camera import CAMERA
+from stackchan.device import LEAD
+from stackchan.realtime import MODEL, Realtime
+from stackchan.server import make_app
+from stackchan.tools import HEAD
 
 
 class BridgeTest(unittest.IsolatedAsyncioTestCase):
@@ -51,8 +53,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         mock = TestServer(upstream)
         await mock.start_server()
         self.addAsyncCleanup(mock.close)
-        bridge = make_app("test-key", "robot-secret", MODEL, "Test prompt",
-                          str(mock.make_url("/v1/realtime").with_scheme("ws")), str(mock.make_url("/v1/responses")))
+        backend = Realtime("test-key", MODEL, "Test prompt", str(mock.make_url("/v1/realtime").with_scheme("ws")),
+                           str(mock.make_url("/v1/responses")))
+        bridge = make_app("robot-secret", backend)
         self.client = TestClient(TestServer(bridge))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -147,6 +150,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         for version in (1, 2, 3):
             codec = Audio(version)
             self.assertEqual(len(codec.decode(codec.encode(bytes(FRAME_BYTES)))), FRAME_BYTES)
+            # The local backend decodes the microphone at 16 kHz.
+            self.assertEqual(len(Audio(version, 16000).decode(codec.encode(bytes(FRAME_BYTES)))), 1920)
 
     async def test_requested_camera_upload(self):
         async with asyncio.timeout(8):
@@ -231,8 +236,13 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.events.get())["type"], "response.cancel")
             truncate = await self.events.get()
             self.assertEqual(truncate["item_id"], "i1")
-            self.assertEqual(truncate["audio_end_ms"], 60)
-            self.assertEqual((await device.receive_json())["state"], "stop")
+            # Only audio the device could have played counts, not the frames queued ahead.
+            self.assertLessEqual(truncate["audio_end_ms"], LEAD * 1000 + 60)
+            sent = 1
+            while (message := await device.receive()).type == WSMsgType.BINARY:
+                sent += 1
+            self.assertEqual(message.json()["state"], "stop")
+            self.assertLess(sent, 12)
             await api.send_json({"type": "response.output_audio.done", "response_id": "r1", "item_id": "i1"})
             await api.send_json({"type": "response.done", "response": {
                 "id": "r1", "status": "cancelled", "output": []}})
