@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--instructions-file", type=Path, help="UTF-8 personality and behavior prompt")
     local = parser.add_argument_group("local mode")
     local.add_argument("--lmstudio-url", default="http://127.0.0.1:1234")
-    local.add_argument("--voice", help="Kokoro voice, such as af_heart or zf_xiaobei")
+    local.add_argument("--voice", help="Kokoro voice, such as af_bella or zf_xiaobei")
     local.add_argument("--models-dir", type=Path, default=Path("models"), help="speech model folder")
     local.add_argument("--memory", type=Path, default=Path("memory.sqlite"),
                        help="SQLite file where StackChan remembers conversations (default: memory.sqlite)")

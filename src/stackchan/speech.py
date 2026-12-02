@@ -17,7 +17,7 @@ TTS = "mlx-community/Kokoro-82M-bf16"
 # Kokoro language code for each non-English language Qwen3-ASR reports (Mandarin is chosen from the
 # reply text instead), and the voice for each code.
 LANGUAGES = {"spanish": "e", "french": "f", "italian": "i", "portuguese": "p"}
-VOICES = {"a": "af_heart", "z": "zf_xiaobei", "e": "ef_dora", "f": "ff_siwis", "i": "if_sara", "p": "pf_dora"}
+VOICES = {"a": "af_bella", "z": "zf_xiaobei", "e": "ef_dora", "f": "ff_siwis", "i": "if_sara", "p": "pf_dora"}
 
 
 def local_model(repo, root):
