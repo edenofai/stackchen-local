@@ -117,8 +117,9 @@ class Conversation:
                     await self.device.send("tts", state="sentence_start", text=sentence)
                     await self.device.play(pcm)
                 await writer
-            finally:
+            finally:  # wait for LangGraph to save what finished, so an abort can close the rest
                 writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
             await self.device.play(b"", final=True)
         except (APIError, ClientError, ConnectionError, TimeoutError) as exc:
             logging.warning("LM Studio request failed: %s", str(exc) or type(exc).__name__)

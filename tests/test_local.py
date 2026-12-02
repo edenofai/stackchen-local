@@ -190,6 +190,31 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(messages[-1], {"role": "user", "content": "Never mind."})
             await device.close()
 
+    async def test_abort_mid_batch_keeps_finished_results(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([HEAD, CAMERA])
+            self.replies = [sse({"role": "assistant"}, call("look", {"yaw": 30, "pitch": 40}),
+                                call("take_photo", {}, index=1), finish="tool_calls")]
+            await self.say(device, "Look right. What do you see?")
+            self.assertEqual((await device.receive_json())["type"], "stt")
+            self.assertEqual((await device.receive_json())["state"], "start")
+            with mock.patch.object(tools, "HEAD_SETTLE", 0):
+                look = (await device.receive_json())["payload"]
+                await device.send_json({"type": "mcp", "payload": {"id": look["id"], "result": {"moved": True}}})
+                self.assertEqual((await device.receive_json())["payload"]["params"]["name"], CAMERA)  # never answered
+                await device.send_json({"type": "abort"})
+                self.assertEqual((await device.receive_json())["state"], "stop")
+
+            self.replies = [sse({"content": "Okay."})]
+            await self.say(device, "Never mind.")
+            await self.reply(device)
+            messages = self.requests[1]["messages"]
+            self.assertEqual([c["id"] for c in messages[-4]["tool_calls"]], ["call-look", "call-take_photo"])
+            self.assertEqual([(m["tool_call_id"], m["content"]) for m in messages[-3:-1]],
+                             [("call-look", '{"moved": true}'), ("call-take_photo", "Interrupted by the user.")])
+            self.assertEqual(messages[-1], {"role": "user", "content": "Never mind."})
+            await device.close()
+
     async def test_photo_is_shown_but_not_stored(self):
         async with asyncio.timeout(10):
             device, vision = await self.connect([HEAD, CAMERA])

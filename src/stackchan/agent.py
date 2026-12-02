@@ -104,10 +104,15 @@ def build(model, toolbox, photo, system_prompt, memory, summary):
 
 
 async def close_interrupted_calls(agent, config):
-    """An interrupted turn can leave tool calls without results, which the next model call would reject."""
+    """Save a result for every tool call of an interrupted tool step, which the next model call needs.
+
+    The next turn drops the step's unsaved results, so calls that finished are saved with theirs."""
     state = await agent.aget_state(config)
-    messages = state.values.get("messages", [])
-    if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls:
-        await agent.aupdate_state(config, {"messages": [
-            ToolMessage("Interrupted by the user.", tool_call_id=call["id"], name=call["name"])
-            for call in messages[-1].tool_calls]}, as_node="tools")
+    if not any(task.name == "tools" for task in state.tasks):
+        return
+    messages = state.values["messages"]
+    asked = max(i for i, message in enumerate(messages) if isinstance(message, AIMessage))
+    done = {m.tool_call_id: m for m in messages[asked + 1:] if isinstance(m, ToolMessage)}
+    await agent.aupdate_state(config, {"messages": [
+        done.get(call["id"]) or ToolMessage("Interrupted by the user.", tool_call_id=call["id"], name=call["name"])
+        for call in messages[asked].tool_calls]}, as_node="tools")
