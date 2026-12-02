@@ -103,7 +103,7 @@ class Conversation:
             result, image = {"error": "Request interrupted"}, None
             if response_id != self.cancelled_id:
                 result, image = await self.toolbox.call(call["name"], call["arguments"])
-            if image and response_id == self.cancelled_id:  # aborted while the head was still settling
+            if image and response_id == self.cancelled_id:  # the user aborted while the photo was being taken
                 result = {"error": "Camera request interrupted"}
             elif image:
                 await self.api.send_json({"type": "conversation.item.create", "item": {

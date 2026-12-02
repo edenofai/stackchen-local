@@ -13,7 +13,7 @@ from openai import APIError
 from . import agent
 from .sentences import Sentences
 from .tools import Toolbox
-from .vad import Endpointer
+from .vad import RATE, Endpointer
 
 
 SPOKEN = ("Everything you write is read aloud by a speech synthesizer, so answer in plain spoken "
@@ -22,9 +22,10 @@ STEPS = 12  # graph steps per reply: about five model calls with tool rounds bet
 
 
 class Local:
+    mic_rate = RATE  # the endpointer's rate, which Qwen3-ASR also expects
+
     def __init__(self, speech, instructions, model, url, memory):
         self.speech, self.instructions, self.model, self.url, self.memory_path = speech, instructions, model, url, memory
-        self.mic_rate = speech.mic_rate
         self.stack = contextlib.AsyncExitStack()
 
     async def start(self):
@@ -119,7 +120,7 @@ class Conversation:
             finally:
                 writer.cancel()
             await self.device.play(b"", final=True)
-        except (APIError, ClientError, ConnectionError, TimeoutError) as exc:  # APIError: LM Studio down or refusing
+        except (APIError, ClientError, ConnectionError, TimeoutError) as exc:
             logging.warning("LM Studio request failed: %s", str(exc) or type(exc).__name__)
             await self.device.stop()
         except Exception:  # keep the session alive for the next turn

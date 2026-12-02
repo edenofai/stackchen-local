@@ -36,8 +36,6 @@ def kokoro_language(text, language):
 
 
 class Speech:
-    mic_rate = MIC_RATE  # the endpointer cuts utterances at this rate, and Qwen3-ASR expects it
-
     def __init__(self, root, voice=None):
         self.root = Path(root)
         self.voices = {**VOICES, **({voice[0]: voice} if voice else {})}
@@ -68,7 +66,7 @@ class Speech:
         self.asr = load_asr(str(local_model(ASR, self.root)))
         self.tts = load_tts(str(local_model(TTS, self.root)))
         # Compile kernels and load the English and Mandarin G2P now so the first turn is fast.
-        self._transcribe(bytes(self.mic_rate))
+        self._transcribe(bytes(MIC_RATE))
         self._synthesize("Hello.", "english")
         self._synthesize("你好。", "chinese")
         logging.info("Speech models ready in %.1fs", time.perf_counter() - started)

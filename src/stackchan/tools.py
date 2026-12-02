@@ -30,9 +30,9 @@ SEARCH_INSTRUCTIONS = (
 FACES = ["neutral", "happy", "angry", "sad", "sleepy", "doubtful"]
 HEAD = "self.robot.set_head_angles"
 YAW, PITCH = (-128, 128), (5, 85)  # head limits in degrees
-# set_head_angles returns as soon as the servos start. At speed 150 the firmware's critically damped
-# spring (stiffness 24.4) brings even a 90° turn within about 2° of its target in this many seconds.
-HEAD_SETTLE = 1.2
+# set_head_angles returns as soon as the servos start. At this speed the firmware's critically damped
+# spring brings even a 90° turn within about 2° of its target in HEAD_SETTLE seconds.
+HEAD_SPEED, HEAD_SETTLE = 150, 1.2
 MAX_QUERY = 400  # Tavily's query limit, and ample for a spoken question
 
 
@@ -93,14 +93,14 @@ class Toolbox:
                 if (type(yaw) is int and YAW[0] <= yaw <= YAW[1]
                         and type(pitch) is int and PITCH[0] <= pitch <= PITCH[1]):
                     result = await self.device.rpc("tools/call", {"name": HEAD, "arguments": {
-                        "yaw": yaw, "pitch": pitch, "speed": 150}})
+                        "yaw": yaw, "pitch": pitch, "speed": HEAD_SPEED}})
                     self.head_still_at = asyncio.get_running_loop().time() + HEAD_SETTLE
                     return result, None
             if name == "take_photo" and CAMERA in self.device.tools:
                 if self.photo_taken:
                     return {"error": "A capture was already requested for this turn. Use the previous result."}, None
                 self.photo_taken = True
-                await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())  # photograph still
+                await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())
                 jpeg = await self.device.camera.take_photo(self.device.rpc)
                 image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
                 return {"success": True, "message": "Answer the user's visual question from the attached photo."}, image

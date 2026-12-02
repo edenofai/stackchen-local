@@ -26,7 +26,6 @@ from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
 
 class FakeSpeech:
     """Stands in for Qwen3-ASR and Kokoro so the pipeline runs without models."""
-    mic_rate = 16000
 
     def __init__(self):
         self.transcripts, self.heard, self.spoken = [], [], []
@@ -197,7 +196,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             jpeg = b"\xff\xd8\xff\xe0local-photo\xff\xd9"
             received = {}
 
-            async def take_photo(rpc):
+            async def robot(rpc):
                 received[rpc["params"]["name"]] = asyncio.get_running_loop().time()
                 if rpc["params"]["name"] == HEAD:
                     return {"moved": True}
@@ -214,7 +213,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                             sse({"content": "A tiny test photo."})]
             await self.say(device, "Look left. What am I holding?")
             with mock.patch.object(tools, "HEAD_SETTLE", 0.3):
-                await self.reply(device, take_photo)
+                await self.reply(device, robot)
             # Tool calls from one message run in order, and the photo waits for the head to stop.
             self.assertEqual([rpc["name"] for rpc in self.rpcs], [HEAD, CAMERA])
             self.assertGreaterEqual(received[CAMERA] - received[HEAD], 0.3)
