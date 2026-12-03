@@ -110,7 +110,7 @@ class Admin:
         return web.json_response({
             "backend": backend, "search": search, "search_available": has_search,
             "system": system_prompt(self.prompts, search, spoken=backend == "local"),
-            "tools": Toolbox.tool_specs(search, head=True, camera=True),
+            "tools": Toolbox.tool_specs(search, head=True, camera=True, read_head=True),
         })
 
     async def read_settings(self, request):

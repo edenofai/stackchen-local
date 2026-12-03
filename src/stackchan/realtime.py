@@ -128,7 +128,8 @@ class Conversation:
         for call in calls:
             result, image = {"error": "Request interrupted"}, None
             if response_id != self.cancelled_id:
-                result, image = await self.toolbox.call(call["name"], call["arguments"])
+                result, image = await self.toolbox.call(call["name"], call["arguments"],
+                                                        interrupted=lambda: response_id == self.cancelled_id)
             if image and response_id == self.cancelled_id:  # the user aborted while the photo was being taken
                 result = {"error": "Camera request interrupted"}
             elif image:

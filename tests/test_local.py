@@ -20,7 +20,7 @@ from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
 from stackchan.speech import kokoro_voice
-from stackchan.tools import HEAD
+from stackchan.tools import HEAD, READ_HEAD
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
 from support import make_prompts
 
@@ -196,6 +196,62 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await restarted.start()
             self.addAsyncCleanup(restarted.stop)
             self.assertEqual(await restarted.wake("robot-1"), "robot-1#1")
+
+    async def test_nod_then_shake_in_one_reply(self):
+        angles = {"yaw": -30, "pitch": 20}
+        async def robot(rpc):
+            if rpc["params"]["name"] == READ_HEAD:
+                return {"content": [{"type": "text", "text": json.dumps(angles)}]}
+            angles.update(rpc["params"]["arguments"])
+            return {"content": [{"type": "text", "text": "true"}]}
+
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([HEAD, READ_HEAD])
+            self.replies = [sse(call("nod", {}), call("shake_head", {}, index=1), finish="tool_calls"),
+                            sse({"content": "Done."})]
+            await self.say(device, "Nod, then shake your head.")
+            with mock.patch.object(tools.Toolbox, "GESTURE_POLL", 0.01):
+                await self.reply(device, robot)
+            names = [tool["function"]["name"] for tool in self.requests[0]["tools"]]
+            self.assertIn("nod", names)
+            self.assertIn("shake_head", names)
+            self.assertEqual([rpc["name"] for rpc in self.rpcs],
+                             [READ_HEAD] + [HEAD, READ_HEAD] * 6 + [READ_HEAD] + [HEAD, READ_HEAD] * 7)
+            results = [m for m in self.requests[1]["messages"] if m["role"] == "tool"]
+            self.assertEqual([(m["tool_call_id"], json.loads(m["content"])["success"]) for m in results],
+                             [("call-nod", True), ("call-shake_head", True)])
+            await device.close()
+
+    async def test_native_gesture_abort_before_start_acknowledgement(self):
+        async with asyncio.timeout(10):
+            name = "self.robot.nod"
+            self.enterContext(mock.patch("stackchan.tools.secrets.randbelow", side_effect=[321, 654]))
+            device, _ = await self.connect([name])
+            self.replies = [sse(call("nod", {}), finish="tool_calls")]
+            await self.say(device, "Nod.")
+            self.assertEqual((await device.receive_json())["type"], "stt")
+            self.assertEqual((await device.receive_json())["state"], "start")
+            start = (await device.receive_json())["payload"]
+            self.assertEqual(start["params"]["name"], name)
+            await device.send_json({"type": "abort"})
+            cancel = (await device.receive_json())["payload"]
+            self.assertEqual(cancel["params"], {"name": name, "arguments": {
+                **start["params"]["arguments"], "action": "cancel"}})
+            self.assertNotEqual(start["id"], cancel["id"])
+            self.assertEqual((await asyncio.wait_for(device.receive_json(), 2))["state"], "stop")
+            # A subsequent turn can run even if the interrupted requests reply late.
+            for rpc in (start, cancel):
+                await device.send_json({"type": "mcp", "payload": {"id": rpc["id"], "result": {}}})
+            self.replies = [sse(call("nod", {}), finish="tool_calls"), sse({"content": "Done."})]
+            await self.say(device, "Nod again.")
+            async def robot(rpc):
+                args = rpc["params"]["arguments"]
+                self.assertNotEqual(args["id"], start["params"]["arguments"]["id"])
+                state = "done" if args.get("action") == "status" else "running"
+                return {"content": [{"type": "text", "text": json.dumps({"state": state})}]}
+            await self.reply(device, robot)
+            self.assertEqual([rpc["name"] for rpc in self.rpcs], [name, name])
+            await device.close()
 
     async def test_interrupted_tool_call_is_closed_in_memory(self):
         async with asyncio.timeout(10):

@@ -67,6 +67,7 @@ uv run --locked --env-file .env stackchan
 | Say | What happens |
 | --- | --- |
 | “Smile, look left, and say hello.” | StackChan changes expression, turns its head, and speaks. |
+| “Nod.” / “Shake your head.” | StackChan nods or shakes three times and returns to its starting angle within its head limits. The [1.6.2 motion patch](patches/stackchan-v1.6.2-smooth-motion.patch) times the strokes on the robot. On older firmware the bridge uses head-angle commands and position feedback. |
 | “What am I holding?” | StackChan takes one photo for the active model. The bridge handles the JPEG in memory. |
 | “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |

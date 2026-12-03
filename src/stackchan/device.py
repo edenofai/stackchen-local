@@ -66,13 +66,15 @@ class Device:
                         audio_params={"format": "opus", "sample_rate": RATE,
                                       "channels": 1, "frame_duration": FRAME_MS})
 
-    async def rpc(self, method, params, timeout=5):
+    async def rpc(self, method, params, timeout=5, *, wait_for_reply=True):
         self._request_id += 1
         key = self._request_id
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
         try:
             await self.send("mcp", payload={"jsonrpc": "2.0", "id": key, "method": method, "params": params})
+            if not wait_for_reply:
+                return  # The device event reader can itself be waiting for interruption cleanup.
             reply = await asyncio.wait_for(future, timeout=timeout)
             if "error" in reply:
                 raise ValueError(str(reply["error"]))
@@ -101,9 +103,9 @@ class Device:
             self.discovered.set()
         return self.tools
 
-    async def read(self, tool):
+    async def read(self, tool, **arguments):
         """Call a firmware tool that answers in JSON, such as self.get_device_status, and return its answer."""
-        result = await self.rpc("tools/call", {"name": tool, "arguments": {}})
+        result = await self.rpc("tools/call", {"name": tool, "arguments": arguments})
         if result.get("isError"):
             raise ValueError(f"{tool} reported an error")
         return json.loads(result["content"][0]["text"])

@@ -132,7 +132,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(local["system"].endswith(self.prompts["system/spoken"]))
         self.assertNotIn(SEARCH_INSTRUCTIONS, local["system"])
         self.assertEqual([tool["name"] for tool in local["tools"]],
-                         ["show_emotion", "end_conversation", "look", "take_photo"])
+                         ["show_emotion", "end_conversation", "look", "nod", "shake_head", "take_photo"])
 
         _, realtime, _ = await self.api("GET", "/admin/api/preview?backend=realtime")
         self.assertTrue(realtime["search"])

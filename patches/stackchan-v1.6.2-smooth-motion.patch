@@ -1,0 +1,508 @@
+--- a/firmware/main/hal/board/stackchan_display.cc
++++ b/firmware/main/hal/board/stackchan_display.cc
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "stackchan_display.h"
++#include <atomic>
+ #include <esp_log.h>
+ #include <esp_err.h>
+ #include <esp_lvgl_port.h>
+@@ -287,7 +288,7 @@
+ 
+ void StackChanAvatarDisplay::LvglLock()
+ {
+-    if (!Lock(30000)) {
++    while (!Lock(30000)) {  // LvglLockGuard's callers require ownership when this returns.
+         ESP_LOGE("Display", "Failed to lock display");
+     }
+ }
+@@ -467,7 +468,7 @@
+ 
+ #include <hal/board/hal_bridge.h>
+ static bool _is_xiaozhi_ready = false;
+-static bool _is_xiaozhi_idle  = false;
++static std::atomic_bool _is_xiaozhi_idle{false};  // Also sampled outside the display lock by the motion task.
+ bool hal_bridge::is_xiaozhi_ready()
+ {
+     return _is_xiaozhi_ready;
+@@ -492,6 +493,7 @@
+ 
+     DisplayLockGuard lock(this);
+ 
++    if (!lock) return;
+     bool is_idle      = false;
+     bool is_listening = false;
+ 
+@@ -508,6 +510,8 @@
+ 
+     } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
+         _is_xiaozhi_ready = true;
++        motion.pitchServo().cancelGesture();
++        motion.yawServo().cancelGesture();
+ 
+         if (speaking_modifier_id_ >= 0) {
+             // Stop speaking
+--- a/firmware/main/hal/hal.cpp
++++ b/firmware/main/hal/hal.cpp
+@@ -145,18 +145,26 @@
+ static void _stackchan_update_task(void* param)
+ {
+     bool is_setup_done = false;
++    constexpr unsigned active_ui_ticks = 6;  // 6 motion ticks per full update during voice.
++    unsigned active_tick = 0;
++    TickType_t last_wake = xTaskGetTickCount();
+ 
+     while (1) {
+-        vTaskDelay(pdMS_TO_TICKS(20));
++        if (xTaskDelayUntil(&last_wake, pdMS_TO_TICKS(20)) == pdFALSE) {
++            // Skip the missed deadline. The previous UART write may have just finished.
++            last_wake = xTaskGetTickCount();
++            continue;
++        }
++
++        if (is_setup_done && !hal_bridge::is_xiaozhi_idle() && ++active_tick < active_ui_ticks) {
++            LvglLockGuard lock;
++            GetStackChan().motion().update();
++            continue;
++        }
++        active_tick = 0;
+ 
+         tools::update_reminders();
+-
+         LvglLockGuard lock;
+-
+-        if (!hal_bridge::is_xiaozhi_idle()) {
+-            vTaskDelay(pdMS_TO_TICKS(100));
+-        }
+-
+         GetStackChan().update();
+ 
+         if (!hal_bridge::is_xiaozhi_ready()) {
+@@ -181,6 +189,9 @@
+     mclog::tagInfo(_tag, "start xiaozhi");
+ 
+     auto& motion = GetStackChan().motion();
++    // This task now supplies the 20 ms clock. A second millis() gate drops e.g. a 19 ms frame after a late tick.
++    motion.yawServo().setExternallyClocked();
++    motion.pitchServo().setExternallyClocked();
+     motion.setAutoAngleSyncEnabled(true);
+     motion.setAutoTorqueReleaseEnabled(true);
+ 
+--- a/firmware/main/hal/hal_mcp.cpp
++++ b/firmware/main/hal/hal_mcp.cpp
+@@ -8,6 +8,7 @@
+ #include <mcp_server.h>
+ #include <stackchan/stackchan.h>
+ #include <apps/common/common.h>
++#include <climits>
+ 
+ using namespace stackchan;
+ 
+@@ -68,6 +69,31 @@
+ 
+                            return true;
+                        });
++
++    auto add_gesture = [&](const char* name, const char* description, bool nod) {
++        mcp_server.AddTool(name, description,
++            PropertyList({Property("id", kPropertyTypeInteger, 1, INT_MAX),
++                          Property("action", kPropertyTypeString, std::string("start"))}),
++            [nod](const PropertyList& properties) -> ToolResult {
++                LvglLockGuard lock;
++                auto& motion = GetStackChan().motion();
++                auto& servo = nod ? motion.pitchServo() : motion.yawServo();
++                auto& other = nod ? motion.yawServo() : motion.pitchServo();
++                const int id = properties["id"].value<int>();
++                const auto& action = properties["action"].value<std::string>();
++                std::string_view state;
++                if (action == "start") {
++                    state = other.gestureRunning() ? "busy" : servo.startGesture(id, nod);
++                } else if (action == "status" || action == "cancel") {
++                    state = servo.gestureStatus(id, action == "cancel");
++                } else {
++                    return std::unexpected("Expected start, status or cancel");
++                }
++                return fmt::format(R"({{"state":"{}"}})", state);
++            });
++    };
++    add_gesture("self.robot.nod", "Nod three times. Use one ID for start, status and cancel.", true);
++    add_gesture("self.robot.shake_head", "Shake three times. Use one ID for start, status and cancel.", false);
+ 
+     mclog::tagInfo(_tag, "add robot.set_led_color tool");
+     mcp_server.AddTool(
+--- a/firmware/main/hal/hal_servo.cpp
++++ b/firmware/main/hal/hal_servo.cpp
+@@ -86,19 +86,23 @@
+         _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
+     }
+ 
+-    int getCurrentAngle() override
++    bool readMeasuredAngle(int& angle) override
+     {
+         int current_pos = _scs_bus.ReadPos(_config.id);
+         if (!is_raw_pos_valid(current_pos)) {
+-            int fallback_angle = uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
+-            mclog::tagWarn(_tag, "id: {} ignore invalid current pos: {}, fallback angle: {}", _config.id, current_pos,
+-                           fallback_angle);
+-            return fallback_angle;
+-        }
+-
+-        int angle = raw_pos_to_angle(current_pos);
+-        angle     = uitk::clamp(angle, getAngleLimit().x, getAngleLimit().y);
+-        // mclog::tagInfo(_tag, "id: {} current pos: {} angle: {}", _id, current_pos, angle);
++            return false;
++        }
++        angle = uitk::clamp(raw_pos_to_angle(current_pos), getAngleLimit().x, getAngleLimit().y);
++        return true;
++    }
++
++    int getCurrentAngle() override
++    {
++        int angle;
++        if (!readMeasuredAngle(angle)) {
++            angle = uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
++            mclog::tagWarn(_tag, "id: {} invalid current position, fallback angle: {}", _config.id, angle);
++        }
+         return angle;
+     }
+ 
+--- a/firmware/main/stackchan/motion/servo.cpp
++++ b/firmware/main/stackchan/motion/servo.cpp
+@@ -5,6 +5,8 @@
+  */
+ #include "servo.h"
+ #include <hal/hal.h>
++#include <algorithm>
++#include <cmath>
+ 
+ using namespace uitk;
+ 
+@@ -37,11 +39,18 @@
+ 
+ void Servo::update()
+ {
+-    // Keep update in at most 50Hz
+-    if (GetHAL().millis() - _last_tick < 20) {
++    // The voice task supplies a 20 ms clock. Accept early ticks after normal jitter,
++    // but drop a bunched write if the preceding frame spent most of its time waiting on LVGL.
++    const auto now = GetHAL().millis();
++    if (now - _last_tick < (_externally_clocked ? 10u : 20u)) {
+         return;
+     }
+-    _last_tick = GetHAL().millis();
++    _last_tick = now;
++
++    if (gestureRunning()) {
++        update_gesture();
++        return;
++    }
+ 
+     // Apply animation
+     if (!_angle_anim.done()) {
+@@ -94,7 +103,7 @@
+ 
+ bool Servo::isMoving()
+ {
+-    return _angle_anim.done() == false || is_moving_impl();
++    return gestureRunning() || _angle_anim.done() == false || is_moving_impl();
+ }
+ 
+ void Servo::apply_default_spring_options()
+@@ -107,6 +116,10 @@
+ 
+ void Servo::update_angle_anim_target(int angle)
+ {
++    if (gestureRunning()) {
++        _gesture_state = "cancelled";  // An explicit head move supersedes this trajectory.
++        stop_motion_at_angle(_last_command);
++    }
+     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
+ 
+     if (_auto_angle_sync_enabled) {
+@@ -118,9 +131,102 @@
+ 
+ void Servo::stop_motion_at_angle(int angle)
+ {
++    if (gestureRunning()) {
++        _gesture_state = "stalled";  // The hardware driver has tightened its travel limit.
++    }
+     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
+     _angle_anim.teleport(angle);
+     _snap_to_target_on_rest = false;
++}
++
++std::string_view Servo::startGesture(int id, bool nod)
++{
++    if (id == _gesture_id) return _gesture_state;
++    if (gestureRunning()) return "busy";
++
++    _gesture_id = id;
++    int measured;
++    if (!readMeasuredAngle(measured)) return _gesture_state = "no_feedback";
++
++    const int low = std::max(_angle_limit.x, nod ? 50 : -1280);
++    const int high = std::min(_angle_limit.y, nod ? 850 : 1280);
++    constexpr int span = 80;
++    if (high - low < span) return _gesture_state = "limited";
++    const int start = std::clamp(measured, low, high);
++    const int dip = start - low >= span ? start - span : start + span;
++    if (nod && dip > high) return _gesture_state = "limited";
++    const int first = nod ? dip : std::max(low, start - span);
++    const int second = nod ? start : std::min(high, start + span);
++
++    _waypoints[0] = measured;
++    _waypoint_count = 1;
++    auto append = [this](int angle) {
++        if (angle != _waypoints[_waypoint_count - 1]) _waypoints[_waypoint_count++] = angle;
++    };
++    for (int repeat = 0; repeat < 3; ++repeat) {
++        append(first);
++        append(second);
++    }
++    append(start);
++    _stroke = 1;
++    _frame = 0;
++    _last_command = measured;
++    stop_motion_at_angle(measured);
++    setTorqueEnabled(true);
++    return _gesture_state = "running";
++}
++
++std::string_view Servo::gestureStatus(int id, bool cancel)
++{
++    if (id != _gesture_id) return "unknown";
++    if (cancel) cancelGesture();
++    return _gesture_state;
++}
++
++void Servo::cancelGesture()
++{
++    if (gestureRunning()) {
++        int hold = _last_command;
++        readMeasuredAngle(hold);
++        finish_gesture("cancelled", hold);
++    }
++}
++
++void Servo::finish_gesture(std::string_view state, int hold_angle)
++{
++    _gesture_state = state;
++    hold_angle = std::clamp(hold_angle, _angle_limit.x, _angle_limit.y);
++    stop_motion_at_angle(hold_angle);
++    set_angle_impl(hold_angle);
++}
++
++void Servo::update_gesture()
++{
++    constexpr unsigned frames_per_stroke = 20;  // 400 ms per stroke at 50 Hz.
++    if (_frame == frames_per_stroke) {
++        // Check the previous endpoint on the next tick, then start the next stroke on this same tick.
++        int measured;
++        if (!readMeasuredAngle(measured)) {
++            finish_gesture("no_feedback", _last_command);
++            return;
++        }
++        if (std::abs(measured - _waypoints[_stroke]) > 20) {
++            finish_gesture("missed_target", measured);
++            return;
++        }
++        if (++_stroke == _waypoint_count) {
++            finish_gesture("done", _last_command);
++            return;
++        }
++        _frame = 0;
++    }
++
++    const int from = _waypoints[_stroke - 1];
++    const int to = _waypoints[_stroke];
++    const float phase = static_cast<float>(++_frame) / frames_per_stroke;
++    const float weight = 0.5f * (1.0f - std::cos(3.14159265f * phase));
++    _last_command = from + std::lround((to - from) * weight);
++    set_angle_impl(_last_command);  // Same calibrated, stall-protected UART path as ordinary moves.
+ }
+ 
+ uitk::SpringOptions_t Servo::map_speed_to_spring_options(int speed)
+--- a/firmware/main/stackchan/motion/servo.h
++++ b/firmware/main/stackchan/motion/servo.h
+@@ -7,6 +7,8 @@
+ #include <smooth_ui_toolkit.hpp>
+ #include <uitk/short_namespace.hpp>
+ #include <cstdint>
++#include <array>
++#include <string_view>
+ 
+ namespace stackchan::motion {
+ 
+@@ -30,6 +32,15 @@
+      */
+     virtual void update();
+ 
++    void setExternallyClocked() { _externally_clocked = true; }
++
++    // Angles use tenths of a degree. Native gestures require physical position feedback.
++    virtual bool readMeasuredAngle(int& angle) { return false; }
++    bool gestureRunning() const { return _gesture_state == "running"; }
++    std::string_view startGesture(int id, bool nod);
++    std::string_view gestureStatus(int id, bool cancel);
++    void cancelGesture();
++
+     /**
+      * @brief Move to angle
+      *
+@@ -179,6 +190,19 @@
+     void update_angle_anim_target(int angle);
+     void stop_motion_at_angle(int angle);
+     uitk::SpringOptions_t map_speed_to_spring_options(int speed);
++
++private:
++    bool _externally_clocked = false;
++    int _gesture_id = 0;
++    std::string_view _gesture_state = "unknown";
++    std::array<int, 8> _waypoints{};  // Starting pose and up to seven stroke endpoints.
++    unsigned _waypoint_count = 0;
++    unsigned _stroke = 0;
++    unsigned _frame = 0;
++    int _last_command = 0;
++
++    void update_gesture();
++    void finish_gesture(std::string_view state, int hold_angle);
+ };
+ 
+ }  // namespace stackchan::motion
+--- a/firmware/tests/CMakeLists.txt
++++ b/firmware/tests/CMakeLists.txt
+@@ -16,3 +16,15 @@
+ target_compile_features(motion_math_test PRIVATE cxx_std_17)
+ 
+ add_test(NAME motion_math_test COMMAND $<TARGET_FILE:motion_math_test>)
++
++# The servo tests use the same animation library as the device (installed by fetch_repos.py).
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../components/smooth_ui_toolkit/CMakeLists.txt")
++    set(SMOOTH_UI_TOOLKIT_BUILD_EXAMPLE OFF)
++    set(SMOOTH_UI_TOOLKIT_BUILD_TEST OFF)
++    add_subdirectory(../components/smooth_ui_toolkit smooth_ui_toolkit)
++    add_executable(head_gesture_test head_gesture_test.cpp ../main/stackchan/motion/servo.cpp)
++    target_compile_features(head_gesture_test PRIVATE cxx_std_17)
++    target_include_directories(head_gesture_test PRIVATE stubs ../main)
++    target_link_libraries(head_gesture_test PRIVATE smooth_ui_toolkit)
++    add_test(NAME head_gesture_test COMMAND head_gesture_test)
++endif()
+--- /dev/null
++++ b/firmware/tests/head_gesture_test.cpp
+@@ -0,0 +1,100 @@
++#include <cstdlib>
++#include <iostream>
++#include <vector>
++#include <hal/hal.h>
++#include <stackchan/motion/servo.h>
++
++static void check(bool condition, const char* message)
++{
++    if (!condition) {
++        std::cerr << message << '\n';
++        std::exit(1);
++    }
++}
++
++class TestServo : public stackchan::motion::Servo {
++public:
++    int measured;
++    bool feedback = true;
++    bool stuck = false;
++    bool stall = false;
++    std::vector<int> commands;
++    TestServo(int initial, int low, int high) : measured(initial) {
++        set_angle_limit({low, high});
++        setExternallyClocked();
++    }
++    bool readMeasuredAngle(int& angle) override {
++        if (!feedback) return false;
++        angle = measured;
++        return true;
++    }
++    void set_angle_impl(int angle) override {
++        commands.push_back(angle);
++        if (stall) stop_motion_at_angle(measured);
++        else if (!stuck) measured = angle;
++    }
++    void tick(unsigned ms = 20) {
++        GetHAL().now += ms;
++        update();
++    }
++};
++
++static void sweep(bool nod, int start, std::vector<int> endpoints)
++{
++    TestServo servo(start, nod ? 30 : -1280, nod ? 870 : 1280);
++    check(servo.startGesture(1, nod) == "running", "start");
++    int from = start;
++    for (int to : endpoints) {
++        int previous = from;
++        for (int i = 1; i <= 20; ++i) {
++            auto count = servo.commands.size();
++            servo.tick(i % 2 ? 21 : 19);
++            check(servo.commands.size() == count + 1, "one setpoint on every scheduled tick");
++            const int angle = servo.commands.back();
++            check(to > from ? previous <= angle && angle <= to : previous >= angle && angle >= to, "monotonic stroke");
++            if (i == 1 || i == 20) check(std::abs(angle - previous) <= 1, "slow at reversal");
++            if (i == 10) check(std::abs(2 * angle - from - to) <= 1, "halfway through stroke");
++            previous = angle;
++        }
++        check(previous == to, "exact endpoint");
++        from = to;
++    }
++    servo.tick();
++    check(servo.gestureStatus(1, false) == "done", "confirmed return");
++    check(servo.startGesture(1, nod) == "done", "retry does not replay");
++}
++
++int main()
++{
++    sweep(true, 30, {130, 50, 130, 50, 130, 50});
++    sweep(true, 850, {770, 850, 770, 850, 770, 850});
++    sweep(false, 0, {-80, 80, -80, 80, -80, 80, 0});
++    sweep(false, -1280, {-1200, -1280, -1200, -1280, -1200, -1280});
++    sweep(false, 1280, {1200, 1280, 1200, 1280, 1200, 1280});
++    TestServo servo(100, 30, 870);
++    servo.feedback = false;
++    check(servo.startGesture(1, true) == "no_feedback", "refuse missing initial position");
++    servo.feedback = true;
++    servo.startGesture(2, true);
++    check(servo.startGesture(3, true) == "busy", "concurrent start");
++    check(servo.gestureStatus(3, true) == "unknown" && servo.gestureRunning(), "stale cancel");
++    servo.stuck = true;
++    for (int i = 0; i < 21; ++i) servo.tick();
++    check(servo.gestureStatus(2, false) == "missed_target" && servo.commands.back() == 100, "stuck servo");
++    servo.stuck = false;
++    servo.startGesture(3, true);
++    servo.tick();
++    auto writes = servo.commands.size();
++    servo.tick(1);
++    check(servo.commands.size() == writes, "drop a bunched UART write");
++    check(servo.gestureStatus(3, true) == "cancelled" && servo.commands.back() == servo.measured, "hold on cancel");
++    servo.startGesture(4, true);
++    servo.moveWithSpeed(300, 150);
++    check(servo.gestureStatus(4, false) == "cancelled", "ordinary head move preempts gesture");
++    servo.startGesture(5, true);
++    servo.stall = true;
++    servo.tick();
++    check(servo.gestureStatus(5, false) == "stalled", "driver stall stops trajectory");
++    TestServo limited(70, 50, 100);
++    check(limited.startGesture(6, true) == "limited", "respect narrowed mechanical limits");
++}
+--- /dev/null
++++ b/firmware/tests/stubs/hal/hal.h
+@@ -0,0 +1,12 @@
++#pragma once
++#include <cstdint>
++
++struct TestHal {
++    uint32_t now = 0;
++    uint32_t millis() const { return now; }
++};
++
++inline TestHal& GetHAL() {
++    static TestHal hal;
++    return hal;
++}
