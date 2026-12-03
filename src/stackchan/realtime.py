@@ -52,7 +52,7 @@ class Realtime:
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
                 logging.info("Device connected to %s", self.model)
                 self.prompts.reload()  # prompts edited since the last conversation apply from this one
-                lookup = partial(search.web_search, client, self.responses_url, self.key, self.prompts)
+                lookup = partial(search.web_search, client, self.responses_url, self.key)
                 await Conversation(device, api, Toolbox(device, self.prompts, lookup)).run()
 
 

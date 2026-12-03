@@ -43,7 +43,7 @@ class Local:
         with contextlib.suppress(ClientError, TimeoutError, ValueError, KeyError):
             self.model = lmstudio.pick(await lmstudio.models(self.url), self.model)
         self.chat = agent.chat_model(self.url, self.model)
-        self.search = agent.tavily_search(self.prompts)
+        self.search = agent.tavily_search()
         self.memory = await self.stack.enter_async_context(AsyncSqliteSaver.from_conn_string(str(self.memory_path)))
         # Per robot: how many conversations it has started, and when it was last connected.
         await self.memory.conn.execute(

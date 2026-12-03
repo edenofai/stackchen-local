@@ -11,6 +11,22 @@ from .camera import CAMERA
 HEAD = "self.robot.set_head_angles"
 MAX_QUERY = 400  # Tavily's query limit, and ample for a spoken question
 
+SEARCH_INSTRUCTIONS = (
+    "Use 'search_web' before answering questions about current or changing public facts, such as news, forecasts, "
+    "scores, release versions or prices, and when asked to look something up. Ask for a location if needed. "
+    "For ordinary conversation or stable facts, answer directly. After searching, briefly answer in the user's "
+    "language and name the source aloud. If the lookup fails, state the reason. Do not guess or automatically retry."
+)
+CAMERA_INSTRUCTIONS = (
+    "When the user asks what you see or asks you to inspect an object, call 'take_photo' once and answer from "
+    "the returned image. If asked just to turn or look left or right, use look alone. If capture fails or the "
+    "image is unclear, tell the user."
+)
+GOODBYE_INSTRUCTIONS = (
+    "When the user says goodbye or good night, or asks you to sleep, call 'end_conversation' tool, "
+    "then say a short goodbye."
+)
+
 
 def spec(name, description, properties):
     return {"name": name, "description": description,
@@ -20,8 +36,8 @@ def spec(name, description, properties):
 
 def system_prompt(prompts, search, spoken=False):
     """The personality, then guidance for the tools; spoken adds the plain-speech rule a synthesizer needs."""
-    return "\n\n".join([prompts["personality"], *([prompts["system/search"]] if search else []),
-                        prompts["system/camera"], prompts["system/goodbye"],
+    return "\n\n".join([prompts["personality"], *([SEARCH_INSTRUCTIONS] if search else []),
+                        CAMERA_INSTRUCTIONS, GOODBYE_INSTRUCTIONS,
                         *([prompts["system/spoken"]] if spoken else [])])
 
 
@@ -45,26 +61,27 @@ class Toolbox:
         return system_prompt(self.prompts, self.search is not None, spoken)
 
     @classmethod
-    def tool_specs(cls, prompts, search, head, camera):
+    def tool_specs(cls, search, head, camera):
         """The tools a session offers: search when a backend has it, head and camera when the robot does."""
         face = {"emotion": {"type": "string", "enum": cls.FACES}}
-        tools = [spec("show_emotion", prompts["tools/show_emotion"], face),
-                 spec("end_conversation", prompts["tools/end_conversation"], {})]
+        tools = [spec("show_emotion", "Change the expression on your screen.", face),
+                 spec("end_conversation", "Stop listening after your goodbye, when the user says goodbye or "
+                      "good night or asks you to sleep.", {})]
         if search:
-            tools.append(spec("search_web", prompts["tools/search_web"], {
-                "query": {"type": "string", "description": prompts["tools/search_web-query"]}}))
+            tools.append(spec("search_web", "Look up current public facts and return a sourced answer.", {
+                "query": {"type": "string", "description": "A standalone question with relevant place and date."}}))
         if head:
-            tools.append(spec("look", prompts["tools/look"], {
+            tools.append(spec("look", "Set your head position in degrees. Negative yaw is your left.", {
                 "yaw": {"type": "integer", "minimum": cls.YAW[0], "maximum": cls.YAW[1]},
                 "pitch": {"type": "integer", "minimum": cls.PITCH[0], "maximum": cls.PITCH[1]},
             }))
         if camera:
-            tools.append(spec("take_photo", prompts["tools/take_photo"], {}))
+            tools.append(spec("take_photo", "Capture one new photo when the user asks to see, identify, read, "
+                              "or describe something in front of the robot.", {}))
         return tools
 
     def specs(self):
-        return self.tool_specs(self.prompts, self.search is not None, HEAD in self.device.tools,
-                               CAMERA in self.device.tools)
+        return self.tool_specs(self.search is not None, HEAD in self.device.tools, CAMERA in self.device.tools)
 
     async def call(self, name, arguments):
         """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model."""
@@ -76,7 +93,7 @@ class Toolbox:
             if name == "end_conversation":
                 self.device.goodbye = True
                 self.device.note_activity()  # the goodbye may come in a follow-up reply
-                return {"success": True, "message": self.prompts["tools/end_conversation-result"]}, None
+                return {"success": True, "message": "Say a short goodbye now. You stop listening after it."}, None
             if name == "search_web" and self.search:
                 query = args["query"]
                 if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
@@ -97,7 +114,7 @@ class Toolbox:
                 await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())
                 jpeg = await self.device.camera.take_photo(self.device.rpc)
                 image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-                return {"success": True, "message": self.prompts["tools/take_photo-result"]}, image
+                return {"success": True, "message": "Answer the user's visual question from the attached photo."}, image
             return {"error": "Unavailable action or out-of-range arguments"}, None
         except TimeoutError:
             return {"error": "Device did not acknowledge the requested action in time"}, None

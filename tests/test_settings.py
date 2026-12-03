@@ -117,24 +117,24 @@ class PromptsTest(unittest.TestCase):
         self.assertEqual(prompts.file("personality").read_text(encoding="utf-8"), "Say {hi} like this.\n")
         self.assertEqual(prompts["personality"], "Say {hi} like this.")
         prompts.save("local/memory-summary", "Write {{notes}}:\n{messages}", etag(summary))
-        self.assertEqual(prompts.format("local/memory-summary", messages="hi"), "Write {notes}:\nhi")
+        self.assertEqual(prompts["local/memory-summary"].format(messages="hi"), "Write {notes}:\nhi")
 
     def test_reload_keeps_a_deleted_prompt(self):
         prompts = make_prompts(self)
-        prompts.file("system/camera").unlink()
+        prompts.file("system/spoken").unlink()
         with self.assertLogs(level="WARNING"):
             prompts.reload()
-        self.assertTrue(prompts["system/camera"])
+        self.assertTrue(prompts["system/spoken"])
 
     def test_hand_edits_meet_the_same_checks(self):
         prompts = make_prompts(self)
-        name, before = "realtime/web-search", prompts["realtime/web-search"]
-        prompts.file(name).write_text(before.replace("{today}", "{date}"), encoding="utf-8")
+        name, before = "local/memory-summary", prompts["local/memory-summary"]
+        prompts.file(name).write_text(before.replace("{messages}", "{turns}"), encoding="utf-8")
         with self.assertLogs(level="WARNING") as logs:
             prompts.reload()
-        self.assertIn("web-search.md. Keep {today}", logs.output[0])
-        self.assertEqual(prompts[name], before)  # search keeps working on the last good text
-        with self.assertRaisesRegex(PromptError, r"web-search\.md\. Keep \{today\}"):
+        self.assertIn("memory-summary.md. Keep {messages}", logs.output[0])
+        self.assertEqual(prompts[name], before)
+        with self.assertRaisesRegex(PromptError, r"memory-summary\.md\. Keep \{messages\}"):
             Prompts(prompts.folder)  # and the bridge refuses to start on it
         # The page shows the text in use, and saving over the broken file works.
         prompts.save(name, before, etag(prompts[name]))

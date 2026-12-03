@@ -14,7 +14,7 @@ from stackchan.camera import CAMERA
 from stackchan.device import Device
 from stackchan.realtime import MODEL, Realtime
 from stackchan.server import make_app
-from stackchan.tools import HEAD
+from stackchan.tools import CAMERA_INSTRUCTIONS, GOODBYE_INSTRUCTIONS, HEAD, SEARCH_INSTRUCTIONS
 from support import make_prompts
 
 
@@ -92,8 +92,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(config["audio"]["output"]["voice"], "marin")
             self.assertIn("search_web", [t["name"] for t in config["tools"]])
             # Realtime speaks natively, so it gets the system prompt without the speech synthesizer rule.
-            self.assertEqual(config["instructions"], "\n\n".join(self.prompts[name] for name in (
-                "personality", "system/search", "system/camera", "system/goodbye")))
+            self.assertEqual(config["instructions"], "\n\n".join([
+                self.prompts["personality"], SEARCH_INSTRUCTIONS, CAMERA_INSTRUCTIONS, GOODBYE_INSTRUCTIONS]))
 
             async def answer(method, result):
                 envelope = await device.receive_json()

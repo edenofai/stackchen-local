@@ -392,25 +392,16 @@ function promptDirty(name) {
 }
 
 function renderPrompts() {
-  const groups = new Map();
-  for (const prompt of state.prompts) {
-    if (!groups.has(prompt.group)) groups.set(prompt.group, []);
-    groups.get(prompt.group).push(prompt);
-  }
-  const item = (name, label, extra, className) =>
-    h("li", {}, h("button", { type: "button", class: `item ${className || ""}`, "data-name": name,
+  const item = (name, label, extra) =>
+    h("li", {}, h("button", { type: "button", class: "item", "data-name": name,
                               onclick: () => select(name) },
                   h("span", { class: "name" }, label), extra, h("span", { class: "dot", title: "Unsaved" })));
   const side = h("nav", { class: "card side", "aria-label": "Prompts" },
-    [...groups].map(([group, prompts]) => [
-      h("h3", {}, group),
-      h("ul", {}, prompts.map((p) => item(p.name, p.title, p.used_by.length === 1 ? badges(p.used_by, true) : null,
-                                          p.group === "Tools" ? "code" : ""))),
-    ]),
-    h("h3", {}, "Check"),
-    h("ul", {}, item(PREVIEW, "What the model sees")));
+    h("ul", {}, state.prompts.map((p) => item(p.name, p.title, p.used_by.length === 1 ? badges(p.used_by, true) : null))),
+    h("h3", {}, "Review"),
+    h("ul", {}, item(PREVIEW, "Full system prompt")));
   put(app,
-    pageHead("Prompts", "Everything the models are told, one Markdown file each in prompts/. Saved edits apply "
+    pageHead("Prompts", "Customize StackChan’s personality, spoken replies, and memory summary. Saved edits apply "
       + "from the next conversation.", null, "wide"),
     h("div", { class: "split" }, side, h("section", { class: "card pane", id: "pane", "aria-live": "polite" })));
   renderPane();
@@ -539,9 +530,9 @@ async function renderPreview() {
   const choose = (value) => { state.preview = { backend: value, search: null }; renderPreview(); };
   const unsaved = state.prompts.filter((p) => promptDirty(p.name)).length;
   put(pane, 
-    h("div", { class: "pane-head" }, h("h2", {}, "What the model sees")),
-    h("p", { class: "desc" }, "The system prompt and tools each mode sends when a conversation starts, built from "
-      + "the saved prompts. look and take_photo appear only when the robot offers them."),
+    h("div", { class: "pane-head" }, h("h2", {}, "System Prompt and Tools")),
+    h("p", { class: "desc" }, "Preview the saved prompts and built-in tool instructions for each mode. In a live "
+      + "conversation, head and camera tools depend on the robot’s capabilities."),
     h("div", { class: "controls" },
       h("div", { class: "segmented", role: "group", "aria-label": "Mode" },
         ["local", "realtime"].map((value) => h("button", { type: "button", "aria-pressed": String(value === backend),

@@ -1,1 +1,0 @@
-When the user asks what you see or asks you to inspect an object, call 'take_photo' once and answer from the returned image. If asked just to turn or look left or right, use look alone. If capture fails or the image is unclear, tell the user.

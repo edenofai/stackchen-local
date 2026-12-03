@@ -75,10 +75,8 @@ In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect w
 
 The bridge serves a console that shows how StackChan is doing and edits its prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
 
-![The StackChan console’s Prompts tab. The sidebar lists every prompt by group, and the editor shows prompts/personality.md with Revert and Save buttons.](docs/screenshots/console-prompts.webp)
-
 - **Home** shows whether StackChan is connected, with its battery, Wi-Fi, and firmware, the models the bridge is running, and the bridge’s log. It refreshes every minute.
-- **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode. You can also edit the files by hand. The bridge checks them as the console does: it won’t start with an empty prompt or one missing a placeholder such as `{today}`, and while running it keeps a broken prompt’s last good text and logs a warning.
+- **Prompts** lets you edit StackChan’s personality, local spoken replies, and local memory summary. You can also edit their Markdown files in `prompts/`. Saved edits apply from the next conversation. Under **Review**, **System Prompt and Tools** previews the system prompt and built-in tools for each mode. The bridge checks prompt files at startup and keeps the last valid text if an edit breaks a prompt while it’s running.
 - **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)

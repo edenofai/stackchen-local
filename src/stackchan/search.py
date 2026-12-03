@@ -10,7 +10,7 @@ URL = "https://api.openai.com/v1/responses"
 MODEL, EFFORT, TIMEOUT = "gpt-5.4-mini", "low", 40  # the model that searches; seconds to wait for a sourced answer
 
 
-async def web_search(client, url, key, prompts, query):
+async def web_search(client, url, key, query):
     today = datetime.now().astimezone().date().isoformat()
     request = {
         "model": MODEL,
@@ -19,7 +19,9 @@ async def web_search(client, url, key, prompts, query):
         "tool_choice": "required",
         "max_tool_calls": 1,
         "reasoning": {"effort": EFFORT},
-        "instructions": prompts.format("realtime/web-search", today=today),
+        "instructions": f"The bridge's local date is {today}. Search for the requested fact, favor primary sources, "
+                        "and return a concise answer with citations. If the available evidence does not establish "
+                        "the answer, say so.",
         "input": query,
     }
     try:

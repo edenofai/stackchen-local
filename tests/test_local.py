@@ -290,9 +290,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 # Only a closed session lets the robot go idle and, later, sleep.
                 self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
             self.assertEqual(self.speech.spoken, [("Good night!", "english")])
-            self.assertIn(self.prompts["system/goodbye"], self.requests[0]["messages"][0]["content"])
+            self.assertIn(tools.GOODBYE_INSTRUCTIONS, self.requests[0]["messages"][0]["content"])
             self.assertEqual(json.loads(self.requests[1]["messages"][-1]["content"])["message"],
-                             self.prompts["tools/end_conversation-result"])
+                             "Say a short goodbye now. You stop listening after it.")
 
     async def test_prompt_edits_apply_from_the_next_conversation(self):
         async with asyncio.timeout(10):
@@ -303,7 +303,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await device.close()
             # Edited by hand, as on the admin page: the next connection reads the new text.
             self.prompts.file("personality").write_text("You are a pirate robot.\n", encoding="utf-8")
-            self.prompts.file("tools/show_emotion").write_text("Make a face.\n", encoding="utf-8")
+            old_tool_prompt = self.prompts.folder / "tools" / "show_emotion.md"
+            old_tool_prompt.parent.mkdir(exist_ok=True)
+            old_tool_prompt.write_text("Make a face.\n", encoding="utf-8")
             device, _ = await self.connect([])
             self.replies = [sse({"content": "Arr."})]
             await self.say(device, "Hello again.")
@@ -311,7 +313,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             first, second = self.requests
             self.assertTrue(first["messages"][0]["content"].startswith("Test prompt"))
             self.assertTrue(second["messages"][0]["content"].startswith("You are a pirate robot.\n\n"))
-            self.assertEqual(second["tools"][0]["function"]["description"], "Make a face.")
+            self.assertEqual(second["tools"][0]["function"]["description"], "Change the expression on your screen.")
             await device.close()
 
     async def test_quiet_session_ends(self):
@@ -368,22 +370,22 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 class TavilyTest(unittest.IsolatedAsyncioTestCase):
     async def test_search_is_trimmed_and_fails_softly(self):
         from langchain_tavily import TavilySearch
-        prompts = make_prompts(self)
         with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}):
             found = {"answer": "Rain.", "results": [{"title": f"T{n}", "url": f"https://e.org/{n}",
                                                      "content": "x" * 900, "score": 0.9} for n in range(5)]}
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value=found)) as invoke:
-                result = await agent.tavily_search(prompts)("weather in Shanghai today")
+                result = await agent.tavily_search()("weather in Shanghai today")
             invoke.assert_awaited_once_with({"query": "weather in Shanghai today"})
-            self.assertEqual(result, {"answer": "Rain.", "note": prompts["local/search-note"], "sources": [
-                {"title": f"T{n}", "url": f"https://e.org/{n}"} for n in range(3)]})  # no excerpts to read aloud
+            self.assertEqual(result, {"answer": "Rain.",
+                                      "note": "Answer in one or two short spoken sentences with the key facts.",
+                                      "sources": [{"title": f"T{n}", "url": f"https://e.org/{n}"} for n in range(3)]})
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value={**found, "answer": None})):
-                result = await agent.tavily_search(prompts)("weather in Shanghai today")
+                result = await agent.tavily_search()("weather in Shanghai today")
             self.assertEqual([len(s["content"]) for s in result["sources"]], [300, 300, 300])
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(side_effect=RuntimeError("quota"))):
-                self.assertIn("error", await agent.tavily_search(prompts)("anything"))
+                self.assertIn("error", await agent.tavily_search()("anything"))
         with mock.patch.dict(os.environ, clear=True):
-            self.assertIsNone(agent.tavily_search(prompts))
+            self.assertIsNone(agent.tavily_search())
 
 
 class PartsTest(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""Every prompt the models see: one Markdown file each in the prompts folder, editable from /admin."""
+"""The prompts editable from /admin, one Markdown file each in the prompts folder."""
 
 import logging
 from dataclasses import asdict, dataclass
@@ -11,45 +11,21 @@ from .settings import Conflict, Invalid, etag, write_atomic
 class Prompt:
     name: str  # also its path in the prompts folder, without .md
     title: str
-    group: str
     used_by: tuple[str, ...]  # "local", "realtime"
     description: str
     placeholders: tuple[str, ...] = ()  # filled in with str.format, so other braces must be doubled
 
 
-BOTH, LOCAL, REALTIME = ("local", "realtime"), ("local",), ("realtime",)
+BOTH, LOCAL = ("local", "realtime"), ("local",)
 REGISTRY = {prompt.name: prompt for prompt in [
-    Prompt("personality", "Personality", "Personality", BOTH,
+    Prompt("personality", "Personality", BOTH,
            "Who StackChan is and how it behaves. It opens the system prompt in both modes."),
-    Prompt("system/search", "Web search", "System prompt", BOTH,
-           "Follows the personality when web search is on: always in Realtime mode, and in local mode when "
-           "TAVILY_API_KEY is set."),
-    Prompt("system/camera", "Camera", "System prompt", BOTH, "When to take a photo and how to answer from it."),
-    Prompt("system/goodbye", "Goodbye", "System prompt", BOTH,
-           "When to end the conversation. The bridge then closes the session so the robot can sleep."),
-    Prompt("system/spoken", "Spoken replies", "System prompt", LOCAL,
+    Prompt("system/spoken", "Spoken replies", LOCAL,
            "Closes the local system prompt. Kokoro reads every character aloud, so this asks for plain sentences. "
            "Realtime speaks natively and doesn't get it."),
-    Prompt("local/memory-summary", "Memory summary", "Local agent", LOCAL,
+    Prompt("local/memory-summary", "Memory summary", LOCAL,
            "Rewrites older turns as a summary once a conversation grows long. {messages} is replaced by the "
            "turns to summarize.", ("messages",)),
-    Prompt("local/search-note", "Search answer note", "Local agent", LOCAL,
-           "Sent with every Tavily result. On qwen3.6-35b-a3b it cut spoken weather answers from about 63 words "
-           "to 27."),
-    Prompt("realtime/web-search", "Web search instructions", "Realtime", REALTIME,
-           "Instructions for the OpenAI model that runs search_web. {today} is replaced by the bridge's date.",
-           ("today",)),
-    Prompt("tools/show_emotion", "show_emotion", "Tools", BOTH, "How the model sees the expression tool."),
-    Prompt("tools/look", "look", "Tools", BOTH, "How the model sees the head tool. Offered when the robot has one."),
-    Prompt("tools/take_photo", "take_photo", "Tools", BOTH,
-           "How the model sees the camera tool. Offered when the robot has one."),
-    Prompt("tools/take_photo-result", "take_photo result", "Tools", BOTH, "Returned to the model with the photo."),
-    Prompt("tools/end_conversation", "end_conversation", "Tools", BOTH, "How the model sees the goodbye tool."),
-    Prompt("tools/end_conversation-result", "end_conversation result", "Tools", BOTH,
-           "Returned to the model when it ends the conversation, before it says goodbye."),
-    Prompt("tools/search_web", "search_web", "Tools", BOTH, "How the model sees the web search tool."),
-    Prompt("tools/search_web-query", "search_web query", "Tools", BOTH,
-           "How the model sees search_web's one argument."),
 ]}
 
 
@@ -102,9 +78,6 @@ class Prompts:
 
     def __getitem__(self, name):
         return self.texts[name]
-
-    def format(self, name, **values):
-        return self.texts[name].format(**values)
 
     def catalog(self):
         self.reload()

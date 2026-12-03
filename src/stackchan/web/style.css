@@ -287,7 +287,6 @@ code { font-family: var(--mono); font-size: 0.88em; }
   background: var(--accent);
 }
 .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item.code .name { font-family: var(--mono); font-size: 13px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; visibility: hidden; }
 .item.dirty .dot { visibility: visible; }
 

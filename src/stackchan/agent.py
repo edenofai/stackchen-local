@@ -25,7 +25,7 @@ def summarizer(model, prompt):
                                    keep=("messages", SUMMARY_KEEP), summary_prompt=prompt)
 
 
-def tavily_search(prompts, max_results=3, excerpt_chars=300):
+def tavily_search(max_results=3, excerpt_chars=300):
     """Return an async search(query) -> dict backed by Tavily, or None without TAVILY_API_KEY."""
     if not os.environ.get("TAVILY_API_KEY"):
         return None
@@ -46,7 +46,8 @@ def tavily_search(prompts, max_results=3, excerpt_chars=300):
         # With Tavily's answer, page excerpts only tempt a spoken reply into reading every source aloud.
         sources = [{"title": r.get("title"), "url": r.get("url"),
                     **({} if answer else {"content": (r.get("content") or "")[:excerpt_chars]})} for r in results]
-        return {**({"answer": answer} if answer else {}), "sources": sources, "note": prompts["local/search-note"]}
+        return {**({"answer": answer} if answer else {}), "sources": sources,
+                "note": "Answer in one or two short spoken sentences with the key facts."}
 
     return search
 

@@ -18,8 +18,7 @@ SCHEMA_REF = "./settings.schema.json"
 PATHS = {"prompts": "prompts", "models": "models", "memory": "memory.sqlite"}  # in the folder of settings.json
 
 # What the console's dropdowns offer, also listed as examples in settings.schema.json so editors suggest them.
-REALTIME_MODELS = ["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime-2", "gpt-realtime-1.5", "gpt-realtime",
-                   "gpt-realtime-mini"]
+REALTIME_MODELS = ["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime-2"]
 REALTIME_VOICES = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
 ASR_MODELS = ["mlx-community/Qwen3-ASR-0.6B-8bit", "mlx-community/Qwen3-ASR-1.7B-8bit"]
 TTS_MODELS = ["mlx-community/Kokoro-82M-bf16"]

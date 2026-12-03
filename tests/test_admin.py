@@ -10,11 +10,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from stackchan.admin import Admin
 from stackchan.device import Device
-from stackchan.prompts import REGISTRY
 from stackchan.server import make_app
 from stackchan.settings import SettingsFile
 from stackchan.status import INFO, STATUS, Log, Robots, Terminal, announce, row
-from stackchan.tools import HEAD
+from stackchan.tools import HEAD, SEARCH_INSTRUCTIONS
 from support import copy_settings, make_prompts
 
 
@@ -103,7 +102,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         status, body, _ = await self.api("GET", "/admin/api/prompts")
         self.assertEqual(status, 200)
         catalog = {entry["name"]: entry for entry in body["prompts"]}
-        self.assertEqual(list(catalog), list(REGISTRY))
+        self.assertEqual(list(catalog), ["personality", "system/spoken", "local/memory-summary"])
         personality = catalog["personality"]
         self.assertEqual((personality["text"], personality["file"]), ("Test prompt", "personality.md"))
 
@@ -121,7 +120,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body["errors"], [{"path": "local/memory-summary",
                                            "message": "Keep {messages}: StackChan fills it in."}])
-        self.assertEqual((await self.api("PUT", "/admin/api/prompts/nope", {"text": "x"}, '"x"'))[0], 404)
+        self.assertEqual((await self.api("PUT", "/admin/api/prompts/tools/show_emotion", {"text": "x"}, '"x"'))[0], 404)
         self.assertEqual((await self.api("PUT", path, {"words": "x"}, etag))[0], 400)
 
     async def test_preview_matches_each_backend(self):
@@ -131,13 +130,13 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((local["search"], local["search_available"]), (False, False))
         self.assertTrue(local["system"].startswith("Test prompt\n\n"))
         self.assertTrue(local["system"].endswith(self.prompts["system/spoken"]))
-        self.assertNotIn(self.prompts["system/search"], local["system"])
+        self.assertNotIn(SEARCH_INSTRUCTIONS, local["system"])
         self.assertEqual([tool["name"] for tool in local["tools"]],
                          ["show_emotion", "end_conversation", "look", "take_photo"])
 
         _, realtime, _ = await self.api("GET", "/admin/api/preview?backend=realtime")
         self.assertTrue(realtime["search"])
-        self.assertIn(self.prompts["system/search"], realtime["system"])
+        self.assertIn(SEARCH_INSTRUCTIONS, realtime["system"])
         self.assertNotIn(self.prompts["system/spoken"], realtime["system"])
         self.assertIn("search_web", [tool["name"] for tool in realtime["tools"]])
         _, quiet, _ = await self.api("GET", "/admin/api/preview?backend=realtime&search=0")
