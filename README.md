@@ -77,7 +77,7 @@ The bridge serves a console that shows how StackChan is doing and edits its prom
 
 ![The StackChan console’s Prompts tab. The sidebar lists every prompt by group, and the editor shows prompts/personality.md with Revert and Save buttons.](docs/screenshots/console-prompts.webp)
 
-- **Home** shows whether StackChan is connected, with its battery, Wi-Fi, and firmware, the models the bridge is running, and the bridge’s log. It refreshes every few seconds.
+- **Home** shows whether StackChan is connected, with its battery, Wi-Fi, and firmware, the models the bridge is running, and the bridge’s log. It refreshes every minute.
 - **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode. You can also edit the files by hand. The bridge checks them as the console does: it won’t start with an empty prompt or one missing a placeholder such as `{today}`, and while running it keeps a broken prompt’s last good text and logs a warning.
 - **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 

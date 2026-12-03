@@ -117,16 +117,6 @@ code { font-family: var(--mono); font-size: 0.88em; }
 }
 .tabs button:focus-visible { outline-offset: -4px; }
 .topbar-end { display: flex; align-items: center; gap: 18px; margin-left: auto; font-size: 13px; }
-.status { display: inline-flex; align-items: center; gap: 8px; color: rgb(255 255 255 / 0.72); }
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #4ade80;
-  box-shadow: 0 0 0 3px rgb(74 222 128 / 0.2);
-}
-.status.down { color: var(--danger); }
-.status.down .status-dot { background: #f97066; box-shadow: 0 0 0 3px rgb(249 112 102 / 0.2); }
 .topbar-link {
   padding: 5px 11px;
   border: 1px solid rgb(255 255 255 / 0.18);
@@ -528,7 +518,6 @@ body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
 /* ---------- small screens ---------- */
 
 @media (max-width: 900px) {
-  .status { display: none; }
   .home { grid-template-columns: 1fr; }
   .field { grid-template-columns: 1fr; }
 }

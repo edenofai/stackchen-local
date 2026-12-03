@@ -207,7 +207,7 @@ document.addEventListener("keydown", (event) => {
 
 // ---------- home ----------
 
-const POLL = 2000;  // ms between Home's status requests
+const POLL = 60000;  // ms between Home's status requests, also made on opening Home or returning to its tab
 const KEEP = 300;   // log lines kept, as many as the bridge keeps
 const PROBLEMS = new Set(["warning", "error", "critical"]);
 
@@ -287,7 +287,7 @@ function renderHome() {
       state.home.problemsOnly = event.target.checked; fillLog(); } }),
     "Warnings and errors only");
   put(app,
-    pageHead("Home", "StackChan and the bridge at a glance. This page refreshes every few seconds."),
+    pageHead("Home", "StackChan and the bridge at a glance. This page refreshes every 60 seconds."),
     h("div", { class: "home" },
       h("div", { class: "home-robots", id: "robots" }, block("StackChan", null, h("p", { class: "block-empty" }, "Loading…"))),
       h("div", { id: "bridge" }, block("Bridge", null, h("p", { class: "block-empty" }, "Loading…"))),
@@ -302,9 +302,6 @@ function renderHome() {
 
 function showBlocks() {
   const { data, down } = state.home;
-  const status = document.querySelector(".status");
-  status.classList.toggle("down", down);
-  document.getElementById("bridge-status").textContent = down ? "Bridge not answering" : "Connected to the bridge";
   if (!data) return;
   swap(document.getElementById("robots"), data.robots.length ? data.robots.map((robot) => robotCard(robot, down && data.now))
     : block("StackChan", pill("", "Not connected"), h("p", { class: "block-empty" },
@@ -321,24 +318,26 @@ function logLine(line) {
     h("span", { class: "log-text" }, PROBLEMS.has(line.level) ? h("b", {}, line.level.toUpperCase(), " ") : null, line.text));
 }
 
+// The log reads newest first.
 function fillLog() {
   const box = document.getElementById("log");
   if (!box) return;
-  const lines = state.home.lines.filter(shown);
+  const lines = state.home.lines.filter(shown).reverse();
   put(box, lines.length ? lines.map(logLine)
     : h("p", { class: "log-empty" }, state.home.problemsOnly ? "No warnings or errors." : "Nothing logged yet."));
-  box.scrollTop = box.scrollHeight;
+  box.scrollTop = 0;
 }
 
 function appendLog(lines) {
   const box = document.getElementById("log");
   const fresh = lines.filter(shown);
   if (!box || !fresh.length) return;
-  const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 40;  // follow new lines unless scrolled up
+  const { scrollTop, scrollHeight } = box;
   box.querySelector(".log-empty")?.remove();
-  box.append(...fresh.map(logLine));
-  while (box.children.length > KEEP) box.firstChild.remove();
-  if (pinned) box.scrollTop = box.scrollHeight;
+  box.prepend(...fresh.reverse().map(logLine));
+  // At the top, the new lines show; scrolled down to older ones, the lines being read stay where they were.
+  box.scrollTop = scrollTop && scrollTop + box.scrollHeight - scrollHeight;
+  while (box.children.length > KEEP) box.lastChild.remove();
 }
 
 function showHome(data) {
