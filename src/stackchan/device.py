@@ -15,6 +15,10 @@ from .camera import Camera
 LEAD = 0.5
 # After "tts start" the device discards audio until its main loop has switched to speaking.
 SETTLE = 0.15
+# The firmware leaves listening, and can later sleep, only once the server closes the session. XiaoZhi's own
+# server closes it after a goodbye or 120 s without speech; this bridge does the same.
+IDLE = 120
+GOODBYE = 3  # quiet seconds after StackChan's goodbye, enough for queued audio and a follow-up reply to start
 
 
 class Device:
@@ -36,6 +40,20 @@ class Device:
         self._started = 0
         self._waited = []
         self._epoch = 0
+        self.goodbye = False  # end_conversation was called: hang up once StackChan has said goodbye
+        self.active_at = asyncio.get_running_loop().time()
+
+    def note_activity(self):
+        """Someone is talking, so the idle countdown starts over."""
+        self.active_at = asyncio.get_running_loop().time()
+
+    async def hang_up_when_quiet(self):
+        """Close the session after the goodbye, or once nobody has spoken for IDLE seconds."""
+        loop = asyncio.get_running_loop()
+        while self.speaking or loop.time() - self.active_at < (GOODBYE if self.goodbye else IDLE):
+            await asyncio.sleep(0.5)
+        logging.info("Ending the conversation %s", "after goodbye" if self.goodbye else f"after {IDLE} s of quiet")
+        await self.ws.close()
 
     async def send(self, kind, **fields):
         await self.ws.send_json({"type": kind, "session_id": self.session_id, **fields})
@@ -93,6 +111,7 @@ class Device:
                         future.set_result(payload)
                 elif kind == "listen" and event.get("state") == "start":
                     self.listening = True
+                    self.note_activity()
                     yield "listen", event.get("mode", "auto")
                 elif kind == "listen" and event.get("state") == "stop" and self.listening:
                     self.listening = False
@@ -148,6 +167,7 @@ class Device:
         self._pcm.clear()
         if self.speaking:
             self.speaking = False
+            self.note_activity()
             if self._waited:
                 logging.info("Speech paused %d time(s), %.1fs in all, waiting for the next audio",
                              len(self._waited), sum(self._waited))

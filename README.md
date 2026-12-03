@@ -59,6 +59,8 @@ The bridge listens on TCP port 12800. Use a trusted local network for the Mac an
 
 3. Reconnect StackChan to 2.4 GHz Wi-Fi if needed, open **AI.AGENT**, and tap the screen or say **“Hi, StackChan.”** The Mac should log `Device connected to ...`. Try **“Smile, look a little to your left, and say hello.”** You should see the expression and movement and hear a spoken reply. [Factory agent guide](https://docs.m5stack.com/en/StackChan#ai-agent)
 
+A conversation ends when you say goodbye or ask StackChan to sleep, or after 120 seconds in which nobody speaks, as on XiaoZhi's own server. The bridge then closes the session and the robot goes idle until you tap it or say the wake word. The firmware lets only an idle robot with no open session sleep, after 5 idle minutes. On USB power it never sleeps unless **Allow auto power off while charging** is on in the robot's AI agent settings, and that setting also powers it off after the idle time chosen there. [Firmware sleep check](https://github.com/78/xiaozhi-esp32/blob/v2.5.2/main/application.cc#L1300)
+
 ## Customize the agent
 
 Add `--instructions-file personality.md` to supply your own UTF-8 prompt to either backend. For example, “You are Miso, a bilingual desk companion. Answer briefly in the language I speak. Smile when greeting me and use your head tool when I ask you to look somewhere.”
@@ -67,6 +69,7 @@ Add `--instructions-file personality.md` to supply your own UTF-8 prompt to eith
 | --- | --- |
 | `look(yaw, pitch)` | Moves the head in degrees. Negative yaw turns toward the robot's left. The bridge accepts yaw from −128° to 128° and pitch from 5° to 85°, and waits for the device's MCP reply. |
 | `show_emotion(emotion)` | Sends a factory expression to the screen. Available values are `neutral`, `happy`, `angry`, `sad`, `sleepy`, and `doubtful`. The protocol provides no display acknowledgement. |
+| `end_conversation()` | Called when you say goodbye or good night or ask StackChan to sleep. After the spoken goodbye the bridge closes the session, so the robot goes idle and can sleep. |
 | `search_web(query)` | Looks up current public facts and returns a cited answer, through OpenAI web search in Realtime mode and Tavily in local mode. StackChan is instructed to search automatically for changing information and name its source aloud. |
 | `take_photo()` | On a visual request such as “What am I holding?”, the robot sends one JPEG to the Mac, which forwards it to the active model. In local mode the model sees only the newest photo. The bridge holds images in memory only and never stores them. Asking the head to turn uses the movement tool alone. |
 
@@ -79,7 +82,7 @@ In Realtime mode, web lookups use the OpenAI key with `gpt-5.4-mini` and the Res
 | Module | Role |
 | --- | --- |
 | `server.py` | OTA bootstrap, device WebSocket handshake, camera upload route |
-| `device.py` | One robot session: MCP calls, microphone events, paced Opus playback |
+| `device.py` | One robot session: MCP calls, microphone events, paced Opus playback, hanging up when the conversation ends |
 | `audio.py` · `camera.py` | XiaoZhi Opus framing · the one-shot JPEG upload |
 | `tools.py` | Device tool schemas, shared instructions, and tool execution for both backends |
 | `realtime.py` · `search.py` | OpenAI Realtime backend · its OpenAI web search |

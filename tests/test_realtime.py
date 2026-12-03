@@ -100,7 +100,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await answer("tools/list", {"tools": [], "nextCursor": "2"})
             self.assertEqual(await answer("tools/list", {"tools": [{"name": HEAD}]}), {"cursor": "2"})
             self.assertEqual([t["name"] for t in (await self.events.get())["session"]["tools"]],
-                             ["show_emotion", "search_web", "look"])
+                             ["show_emotion", "end_conversation", "search_web", "look"])
             await device.send_json({"type": "listen", "state": "start", "mode": "auto"})
             mic = opus.Encoder(16000, 1, "voip").encode(bytes(1920), 960)
             await device.send_bytes(struct.pack("!BBH", 0, 0, len(mic)) + mic)

@@ -1,5 +1,6 @@
 """XiaoZhi-compatible HTTP and WebSocket endpoints. A backend turns each device session into a conversation."""
 
+import asyncio
 import hmac
 import logging
 
@@ -42,7 +43,11 @@ def make_app(token, backend):
             device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"))
             cameras[device.session_id] = device.camera
             await device.hello()
-            await backend.session(device)
+            hang_up = asyncio.create_task(device.hang_up_when_quiet())  # closing ends the backend session
+            try:
+                await backend.session(device)
+            finally:
+                hang_up.cancel()
         except (TimeoutError, ValueError, KeyError, ClientError, RuntimeError, OSError) as exc:
             logging.warning("Voice session ended: %s", exc)
             await ws.close(code=1011, message=b"Voice session failed; check the bridge log")

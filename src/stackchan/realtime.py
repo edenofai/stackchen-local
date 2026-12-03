@@ -121,7 +121,10 @@ class Conversation:
                 continue
             event = msg.json()
             kind = event["type"]
-            if kind == "input_audio_buffer.committed":
+            if kind == "input_audio_buffer.speech_started":
+                self.device.note_activity()
+            elif kind == "input_audio_buffer.committed":
+                self.device.note_activity()
                 self.toolbox.photo_taken = False
             elif kind == "response.created":
                 self.response_id = event["response"]["id"]

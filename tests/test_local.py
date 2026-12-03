@@ -152,7 +152,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             first, second = self.requests
             self.assertEqual(first["model"], "lmstudio/test-model-mlx")  # matched from LM Studio's list
             self.assertEqual(first["reasoning_effort"], "none")
-            self.assertEqual([t["function"]["name"] for t in first["tools"]], ["show_emotion", "look"])
+            self.assertEqual([t["function"]["name"] for t in first["tools"]], ["show_emotion", "end_conversation", "look"])
             system = first["messages"][0]["content"]
             self.assertTrue(all(part in system for part in ("Test prompt", SPOKEN)))
             results = [(m["role"], json.loads(m["content"])) for m in second["messages"][-2:]]
@@ -251,6 +251,25 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 if Path(f"{self.memory}-wal").exists() else self.memory.read_bytes()
             self.assertNotIn(b"local-photo", stored)
             self.assertNotIn(base64.b64encode(jpeg), stored)
+
+    async def test_goodbye_ends_the_session(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            self.replies = [sse({"role": "assistant"}, call("end_conversation", {}), finish="tool_calls"),
+                            sse({"content": "Good night!"})]
+            with mock.patch("stackchan.device.GOODBYE", 0.2):
+                await self.say(device, "Go to sleep.")
+                await self.reply(device)
+                # Only a closed session lets the robot go idle and, later, sleep.
+                self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
+            self.assertEqual(self.speech.spoken, [("Good night!", "english")])
+            self.assertIn(tools.GOODBYE_INSTRUCTIONS, self.requests[0]["messages"][0]["content"])
+
+    async def test_quiet_session_ends(self):
+        async with asyncio.timeout(10):
+            with mock.patch("stackchan.device.IDLE", 0.3):
+                device, _ = await self.connect([])
+                self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
 
     async def test_lmstudio_error_is_one_warning(self):
         async with asyncio.timeout(10):

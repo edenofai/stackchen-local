@@ -80,6 +80,8 @@ class Conversation:
                     await self.cancel()
                 elif not self.device.speaking:  # the mic is ignored while StackChan talks
                     speech = self.vad.feed(data) if kind == "audio" else self.vad.flush()
+                    if speech or self.vad.speech:
+                        self.device.note_activity()
                     if speech:  # answer in order, even if the previous turn is still being transcribed
                         self.reply = asyncio.create_task(self.answer(speech, time.perf_counter(), self.reply))
         finally:

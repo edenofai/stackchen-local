@@ -1,4 +1,4 @@
-"""Agent tools shared by every backend: expressions, head movement, camera, and web search."""
+"""Agent tools shared by every backend: expressions, head movement, camera, web search, and goodbyes."""
 
 import asyncio
 import base64
@@ -27,6 +27,10 @@ SEARCH_INSTRUCTIONS = (
     "After searching, briefly answer in the user's language and name the source aloud. "
     "If the lookup fails, say you could not verify that fact. Do not guess or automatically retry."
 )
+GOODBYE_INSTRUCTIONS = (
+    "When the user says goodbye or good night, or asks you to sleep or stop listening, call end_conversation, "
+    "then say a short goodbye. After it you stop listening until the user wakes you again."
+)
 FACES = ["neutral", "happy", "angry", "sad", "sleepy", "doubtful"]
 HEAD = "self.robot.set_head_angles"
 YAW, PITCH = (-128, 128), (5, 85)  # head limits in degrees
@@ -51,6 +55,8 @@ LOOK = spec("look", "Set your head position in degrees. Negative yaw is your lef
 })
 PHOTO = spec("take_photo", "Capture one new photo when the user asks to see, identify, read, "
              "or describe something in front of the robot.", {})
+END = spec("end_conversation", "Stop listening after your goodbye, when the user says goodbye or good night "
+           "or asks you to sleep.", {})
 SEARCH = spec("search_web", "Look up current public facts and return a sourced answer.", {
     "query": {"type": "string", "description": "A standalone question with relevant place and date."},
 })
@@ -66,10 +72,11 @@ class Toolbox:
         self.head_still_at = 0.0  # event loop time when the last head turn has settled
 
     def instructions(self, personality):
-        return "\n\n".join([personality, *([SEARCH_INSTRUCTIONS] if self.search else []), CAMERA_INSTRUCTIONS])
+        return "\n\n".join([personality, *([SEARCH_INSTRUCTIONS] if self.search else []), CAMERA_INSTRUCTIONS,
+                            GOODBYE_INSTRUCTIONS])
 
     def specs(self):
-        tools = [FACE, *([SEARCH] if self.search else [])]
+        tools = [FACE, END, *([SEARCH] if self.search else [])]
         if HEAD in self.device.tools:
             tools.append(LOOK)
         if CAMERA in self.device.tools:
@@ -83,6 +90,10 @@ class Toolbox:
             if name == "show_emotion" and args.get("emotion") in FACES:
                 await self.device.send("llm", emotion=args["emotion"])
                 return {"sent": args["emotion"]}, None
+            if name == "end_conversation":
+                self.device.goodbye = True
+                self.device.note_activity()  # the goodbye may come in a follow-up reply
+                return {"success": True, "message": "Say a short goodbye now. You stop listening after it."}, None
             if name == "search_web" and self.search:
                 query = args["query"]
                 if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
