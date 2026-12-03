@@ -56,6 +56,7 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
                 with patch("stackchan.tools.asyncio.sleep", new_callable=AsyncMock):
                     result, _ = await self.toolbox.call(name, "{}")
                 self.assertEqual(result, {"success": True})
+                self.assertLessEqual(self.toolbox.head_still_at, asyncio.get_running_loop().time())
                 start, *polls = self.device.read.await_args_list
                 self.assertEqual(start.args, (tool,))
                 self.assertTrue(1 <= start.kwargs["id"] < 2**31)
@@ -68,8 +69,10 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         self.device.tools.add(tool)
         self.device.read.side_effect = [{"state": "running"}, {"state": "missed_target"}]
         self.toolbox.GESTURE_POLL = 0
+        before = asyncio.get_running_loop().time()
         result, _ = await self.toolbox.call("nod", "{}")
         self.assertIn("missed_target", result["error"])
+        self.assertGreaterEqual(self.toolbox.head_still_at, before + self.toolbox.HEAD_SETTLE)
         self.device.rpc.assert_not_awaited()
 
     async def test_native_cancellation_with_start_acknowledgement_pending(self):

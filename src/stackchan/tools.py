@@ -117,6 +117,7 @@ class Toolbox:
         # A caller-owned ID lets us stop this gesture even if its start acknowledgement was lost.
         request_id = secrets.randbelow(2**31 - 1) + 1
         terminal = False
+        state = None
         try:
             async with asyncio.timeout(self.GESTURE_TIMEOUT):
                 state = (await self.device.read(tool, id=request_id))["state"]
@@ -130,7 +131,8 @@ class Toolbox:
                 terminal = True
                 return {"success": True} if state == "done" else {"error": f"Device gesture reported {state}"}
         finally:
-            self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
+            # "done" already confirmed the physical return angle on the device; other exits may still be settling.
+            self.head_still_at = asyncio.get_running_loop().time() + (0 if state == "done" else self.HEAD_SETTLE)
             if not terminal:
                 try:
                     await self.device.rpc("tools/call", {"name": tool, "arguments": {"id": request_id, "action": "cancel"}},
