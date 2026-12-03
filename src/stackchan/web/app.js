@@ -19,6 +19,7 @@ const state = {
   selected: localStorage.getItem(PROMPT_KEY) || "personality",
   preview: { backend: "local", search: null },
   settings: null,    // { data, schema, etag, restart_needed }
+  settingsError: null,  // why settings.json didn't load, shown on the Settings tab
   draft: null,       // unsaved settings
   lmstudio: { models: [], error: null },  // chat models LM Studio offers for local.model
 };
@@ -166,9 +167,12 @@ async function start() {
   render();
 }
 
+// A settings.json that doesn't load closes only the Settings tab, so Home can still show what went wrong.
 function loadSettings(response) {
-  state.settings = { ...response.data, etag: response.etag };
-  state.draft = clone(response.data.data);
+  state.settingsError = response.ok ? null
+    : response.data.error || `settings.json didn't load (HTTP ${response.status}).`;
+  state.settings = response.ok ? { ...response.data, etag: response.etag } : null;
+  state.draft = response.ok ? clone(response.data.data) : null;
 }
 
 for (const button of tabs.querySelectorAll("button")) {
@@ -176,7 +180,7 @@ for (const button of tabs.querySelectorAll("button")) {
 }
 
 function render() {
-  if (!state.settings) return;
+  if (document.body.dataset.view !== "app") return;
   for (const button of tabs.querySelectorAll("button")) {
     button.setAttribute("aria-selected", String(button.dataset.tab === state.tab));
   }
@@ -588,8 +592,18 @@ function setValue(path, value) {
   updateSaveBar();
 }
 
+const SETTINGS_INTRO = "settings.json, read when the bridge starts, so restart it to apply changes. Secrets "
+  + "stay in .env.";
+
 function renderSettings() {
   fields.clear();
+  if (!state.settings) {
+    put(app, pageHead("Settings", SETTINGS_INTRO),
+      h("div", { class: "notice error", role: "alert" }, h("p", {}, state.settingsError),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "btn subtle", onclick: reloadSettings }, "Try again"))));
+    return;
+  }
   const sections = Object.entries(state.settings.schema.properties)
     .filter(([key]) => !key.startsWith("$"))
     .map(([key, node]) => section([key], resolve(node)));
@@ -600,8 +614,7 @@ function renderSettings() {
       onclick: () => { card.open = true; card.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, h("span", { class: "name" }, card.querySelector("h2").textContent), h("span", { class: "dot" }))))));
   put(app,
-    pageHead("Settings", "settings.json, read when the bridge starts, so restart it to apply changes. Secrets "
-      + "stay in .env."),
+    pageHead("Settings", SETTINGS_INTRO),
     h("div", { class: "split settings" }, index, h("div", {},
       h("div", { id: "settings-banner" }),
       sections)),
@@ -767,6 +780,7 @@ function revertSettings() {
 }
 
 async function saveSettings({ overwrite = false } = {}) {
+  if (!state.settings) return;
   if (same(state.draft, state.settings.data) && !overwrite) return;
   try {
     let etag = state.settings.etag;

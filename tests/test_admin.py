@@ -74,7 +74,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         logger.info("Heard (english): hello")
         status, body, _ = await self.api("GET", "/admin/api/status")
         self.assertEqual(status, 200)
-        self.assertEqual(body["bridge"], [row("Mode", "Test"), row("settings.json", "In effect")])
+        self.assertEqual(body["bridge"], [row("Mode", "Test")])  # settings.json gets a row only when it needs one
         self.assertEqual(body["robots"], [])
         self.assertLessEqual(body["started"], body["now"])
         self.assertEqual([(line["level"], line["text"]) for line in body["log"]], [("info", "Heard (english): hello")])
@@ -91,6 +91,13 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         _, body, _ = await self.api("GET", "/admin/api/status")
         self.assertEqual(body["bridge"][-1], row("settings.json", "Changed since the bridge started",
                                                  "Restart the bridge to apply it", problem=True))
+
+        self.settings_file.write_text("{", encoding="utf-8")  # broken by hand while the bridge runs
+        status, body, _ = await self.api("GET", "/admin/api/settings")
+        self.assertEqual(status, 500)
+        self.assertTrue(body["error"].startswith("Can't read settings.json ("), body["error"])
+        _, body, _ = await self.api("GET", "/admin/api/status")
+        self.assertEqual(body["bridge"][-1]["value"], "Unreadable")
 
     async def test_edit_a_prompt(self):
         status, body, _ = await self.api("GET", "/admin/api/prompts")

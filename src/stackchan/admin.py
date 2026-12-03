@@ -70,20 +70,21 @@ class Admin:
             after = int(request.query.get("after", "0"))
         except ValueError:
             return problem(400, "after must be a log line number")
-        bridge = [*(await self.backend.describe() if self.backend else []), self.settings_row()]
+        bridge = [*(await self.backend.describe() if self.backend else []), *self.settings_rows()]
         return web.json_response({"now": time.time(), "started": self.started, "bridge": bridge,
                                   "robots": self.robots.report() if self.robots else [],
                                   "log": self.log.since(after)})
 
-    def settings_row(self):
+    def settings_rows(self):
+        """A warning row when settings.json differs from what the bridge runs with, else no row."""
         try:
             data, _ = self.settings_file.read()
         except (OSError, ValueError):
-            return row("settings.json", "Unreadable", "Fix it before the bridge next starts", problem=True)
+            return [row("settings.json", "Unreadable", "Fix it before the bridge next starts", problem=True)]
         if data != settings.model_dump(mode="json"):
-            return row("settings.json", "Changed since the bridge started", "Restart the bridge to apply it",
-                       problem=True)
-        return row("settings.json", "In effect")
+            return [row("settings.json", "Changed since the bridge started", "Restart the bridge to apply it",
+                        problem=True)]
+        return []
 
     async def list_prompts(self, request):
         return web.json_response({"prompts": self.prompts.catalog()})
@@ -113,7 +114,10 @@ class Admin:
         })
 
     async def read_settings(self, request):
-        data, tag = self.settings_file.read()
+        try:
+            data, tag = self.settings_file.read()
+        except (OSError, ValueError) as exc:
+            return problem(500, f"Can't read settings.json ({exc}). Fix the file, then try again.")
         running = settings.model_dump(mode="json")
         return web.json_response({"data": data, "schema": schema(), "restart_needed": data != running},
                                  headers={"ETag": tag})
