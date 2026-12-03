@@ -21,6 +21,27 @@ def row(label, value, note=None, problem=False):
     return {"label": label, "value": value, "note": note, "problem": problem}
 
 
+def announce(item):
+    """Log a row the way every part of the bridge reports in at startup: "Label: value — note", a problem as a
+    warning."""
+    text = f"{item['label']}: {item['value']}" + (f" — {item['note']}" if item["note"] else "")
+    logging.log(logging.WARNING if item["problem"] else logging.INFO, "%s", text)
+
+
+class Terminal(logging.Formatter):
+    """The terminal's log lines: warnings in yellow and errors in red when color is on."""
+
+    def __init__(self, color):
+        super().__init__("%(levelname)s %(message)s")
+        self.color = color
+
+    def format(self, record):
+        text = super().format(record)
+        if not self.color or record.levelno < logging.WARNING:
+            return text
+        return f"\033[{31 if record.levelno >= logging.ERROR else 33}m{text}\033[0m"
+
+
 def about(info):
     """The parts of self.get_system_info that Home shows."""
     application, board = info.get("application") or {}, info.get("board") or {}

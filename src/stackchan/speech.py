@@ -37,6 +37,7 @@ class Speech:
         self.root = Path(root)
         # MLX streams belong to the thread that made them, so every model call runs on one thread.
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="mlx")
+        self.ready = {}  # "asr" and "tts": seconds each took to load and warm up
 
     async def run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)
@@ -53,19 +54,25 @@ class Speech:
         return await self.run(self._synthesize, text, language)
 
     def _load(self):
+        import jieba
         from mlx_audio.stt import load as load_asr
         from mlx_audio.tts import load as load_tts
 
-        started = time.perf_counter()
         # Kokoro's espeak fallback logs a note per unknown word and resets its level, so detach it instead.
         logging.getLogger("phonemizer").propagate = False
-        self.asr = load_asr(str(local_model(ASR, self.root)))
-        self.tts = load_tts(str(local_model(TTS, self.root)))
-        # Compile kernels and load the English and Mandarin G2P now so the first turn is fast.
+        jieba.setLogLevel(logging.WARNING)  # Kokoro's Mandarin G2P prints its dictionary loading twice otherwise
+        asr, tts = local_model(ASR, self.root), local_model(TTS, self.root)  # downloaded on first use
+        # Each model is warmed up as it loads, compiling kernels and Kokoro's English and Mandarin G2P, so the first
+        # turn is fast.
+        started = time.perf_counter()
+        self.asr = load_asr(str(asr))
         self._transcribe(bytes(MIC_RATE))
+        self.ready["asr"] = time.perf_counter() - started
+        started = time.perf_counter()
+        self.tts = load_tts(str(tts))
         self._synthesize("Hello.", "english")
         self._synthesize("你好。", "chinese")
-        logging.info("Speech models ready in %.1fs", time.perf_counter() - started)
+        self.ready["tts"] = time.perf_counter() - started
 
     def _transcribe(self, pcm):
         audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768

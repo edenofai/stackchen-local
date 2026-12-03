@@ -30,6 +30,7 @@ class FakeSpeech:
 
     def __init__(self):
         self.transcripts, self.heard, self.spoken = [], [], []
+        self.ready = {}
 
     async def load(self):
         pass
@@ -326,6 +327,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((model["value"], model["note"], model["problem"]),
                          ("lmstudio/test-model-mlx", "Loaded · tool use", False))
         self.assertEqual((rows["Web search"]["value"], rows["Web search"]["problem"]), ("Off", False))
+        self.speech.ready["asr"] = 1.04
+        self.assertEqual((await self.backend.describe())[2]["note"], "Loaded in 1.0s")
         self.backend.url = "http://127.0.0.1:9"
         self.assertEqual((await self.backend.describe())[1], model)  # LM Studio is asked at most every 10 s
         self.backend.checked = (float("-inf"), None)

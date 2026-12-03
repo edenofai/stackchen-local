@@ -13,7 +13,7 @@ from stackchan.device import Device
 from stackchan.prompts import REGISTRY
 from stackchan.server import make_app
 from stackchan.settings import SettingsFile
-from stackchan.status import INFO, STATUS, Log, Robots, row
+from stackchan.status import INFO, STATUS, Log, Robots, Terminal, announce, row
 from stackchan.tools import HEAD
 from support import copy_settings, make_prompts
 
@@ -198,6 +198,26 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
             else:  # LM Studio is not running: the page explains instead of failing
                 self.assertEqual(body["models"], [])
                 self.assertIn("LM Studio is not answering at http://127.0.0.1:9", body["error"])
+
+
+class StartupLinesTest(unittest.IsolatedAsyncioTestCase):
+    async def test_every_part_reports_in_one_format(self):
+        with self.assertLogs(level="INFO") as logs:
+            client = TestClient(TestServer(make_app("robot-secret", Backend())))
+            await client.start_server()
+            await client.close()
+            announce(row("Language model", "qwen", "LM Studio isn't answering", problem=True))
+        self.assertEqual([line for line in logs.output if ":root:" in line],  # asyncio notes the server closing
+                         ["INFO:root:Mode: Test", "WARNING:root:Language model: qwen — LM Studio isn't answering"])
+
+    def test_terminal_colors(self):
+        def line(level, color=True):
+            return Terminal(color).format(logging.makeLogRecord(
+                {"levelno": level, "levelname": logging.getLevelName(level), "msg": "Hi"}))
+        self.assertEqual(line(logging.INFO), "INFO Hi")
+        self.assertEqual(line(logging.WARNING), "\033[33mWARNING Hi\033[0m")  # yellow
+        self.assertEqual(line(logging.ERROR), "\033[31mERROR Hi\033[0m")  # red
+        self.assertEqual(line(logging.ERROR, color=False), "ERROR Hi")
 
 
 class RobotsTest(unittest.IsolatedAsyncioTestCase):

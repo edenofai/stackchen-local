@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import sys
 
 
 def backend_for(args, parser, settings, prompts):
@@ -43,10 +44,14 @@ def main():
     from .prompts import PromptError, Prompts
     from .server import make_app
     from .settings import settings  # exits with the reason if settings.json is missing or invalid
-    from .status import Log
+    from .status import Log, Terminal, announce, row
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    terminal = logging.StreamHandler()
+    # Warnings in yellow and errors in red, unless the output is a file or NO_COLOR is set (no-color.org).
+    terminal.setFormatter(Terminal(color=sys.stderr.isatty() and not os.environ.get("NO_COLOR")))
+    logging.basicConfig(level=logging.INFO, handlers=[terminal])
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per LM Studio request otherwise
+    logging.getLogger("langchain_openai").setLevel(logging.WARNING)  # a note about the system proxy otherwise
     log = Log()  # the lines the console's Home page shows
     logging.getLogger().addHandler(log)
     try:
@@ -54,6 +59,6 @@ def main():
     except PromptError as exc:
         parser.error(str(exc))
     backend = backend_for(args, parser, settings, prompts)
-    logging.info("Edit prompts and settings at http://127.0.0.1:%d/admin", settings.server.port)
+    console = row("Console", f"http://127.0.0.1:{settings.server.port}/admin")
     web.run_app(make_app(token, backend, Admin(prompts, log=log)), host=settings.server.host, port=settings.server.port,
-                access_log=None)
+                access_log=None, print=lambda _: announce(console))  # once the port is open, for aiohttp's banner

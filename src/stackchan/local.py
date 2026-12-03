@@ -25,6 +25,10 @@ SLEEP = 300
 CHECK = 10  # seconds Home reuses LM Studio's answer about the model
 
 
+def loaded(seconds):
+    return None if seconds is None else f"Loaded in {seconds:.1f}s"
+
+
 class Local:
     mic_rate = RATE  # the endpointer's rate, which Qwen3-ASR also expects
 
@@ -35,18 +39,11 @@ class Local:
         self.checked = (float("-inf"), None)  # when Home last asked LM Studio, and the row it made
 
     async def start(self):
-        try:
-            listed = await lmstudio.models(self.url)
-            self.model = lmstudio.pick(listed, self.model)
-            if self.model not in [model["id"] for model in listed]:
-                logging.warning("LM Studio does not list %s. Available: %s", self.model,
-                                ", ".join(model["id"] for model in listed))
-        except (ClientError, TimeoutError, ValueError, KeyError) as exc:
-            logging.warning("LM Studio is not reachable at %s (%s). Start its server before talking.",
-                            self.url, str(exc) or type(exc).__name__)
+        # The copy of the model to use. The startup lines, from describe(), say if LM Studio is down or lacks it.
+        with contextlib.suppress(ClientError, TimeoutError, ValueError, KeyError):
+            self.model = lmstudio.pick(await lmstudio.models(self.url), self.model)
         self.chat = agent.chat_model(self.url, self.model)
         self.search = agent.tavily_search(self.prompts)
-        logging.info("Web search: %s", "Tavily" if self.search else "off (set TAVILY_API_KEY to enable)")
         self.memory = await self.stack.enter_async_context(AsyncSqliteSaver.from_conn_string(str(self.memory_path)))
         # Per robot: how many conversations it has started, and when it was last connected.
         await self.memory.conn.execute(
@@ -59,8 +56,8 @@ class Local:
     async def describe(self):
         """The rows Home shows about this backend."""
         return [row("Mode", "Local"), await self.model_row(),
-                row("Speech recognition", settings.speech.asr.rsplit("/", 1)[-1]),
-                row("Speech synthesis", settings.speech.tts.rsplit("/", 1)[-1]),
+                row("Speech recognition", settings.speech.asr.rsplit("/", 1)[-1], loaded(self.speech.ready.get("asr"))),
+                row("Speech synthesis", settings.speech.tts.rsplit("/", 1)[-1], loaded(self.speech.ready.get("tts"))),
                 row("Web search", "Tavily") if self.search
                 else row("Web search", "Off", "Set TAVILY_API_KEY to turn it on")]
 

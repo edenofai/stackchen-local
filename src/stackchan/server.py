@@ -8,7 +8,7 @@ from aiohttp import ClientError, WSMsgType, web
 from yarl import URL
 
 from .device import Device
-from .status import Robots
+from .status import Robots, announce
 
 
 def make_app(token, backend, admin=None):
@@ -83,6 +83,8 @@ def make_app(token, backend, admin=None):
 
     async def start(app):
         await backend.start()
+        for item in await backend.describe():  # one line per part, as Home's Bridge block shows it
+            announce(item)
 
     async def stop(app):
         await backend.stop()
