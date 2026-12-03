@@ -23,6 +23,7 @@
 
   --danger: #fda29b;
   --danger-soft: #3a1a1f;
+  --danger-dot: #f97066;
   --warn: #fcc66b;
   --warn-soft: #2f2514;
   --ok: #4ade80;
@@ -42,7 +43,7 @@
 /* ---------- base ---------- */
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--bg);
@@ -103,8 +104,7 @@ code { font-family: var(--mono); font-size: 0.88em; }
   cursor: pointer;
   transition: color 0.15s;
 }
-.tabs button:hover { color: #fff; }
-.tabs button[aria-selected="true"] { color: #fff; }
+.tabs button:hover, .tabs button[aria-selected="true"] { color: #fff; }
 .tabs button[aria-selected="true"]::after {
   content: "";
   position: absolute;
@@ -175,13 +175,6 @@ code { font-family: var(--mono); font-size: 0.88em; }
 .btn.primary:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--accent-ring); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.subtle { height: 32px; padding: 0 12px; font-size: 13.5px; }
-.kbd {
-  padding: 0 5px;
-  border: 1px solid rgb(255 255 255 / 0.35);
-  border-radius: 4px;
-  font: 600 11px/16px var(--sans);
-  opacity: 0.85;
-}
 
 .badge { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 650; }
 .mini { padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 700; line-height: 16px; }
@@ -215,9 +208,9 @@ code { font-family: var(--mono); font-size: 0.88em; }
 
 .pill { display: inline-flex; flex: none; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 550; }
 .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-.pill.ok::before { background: var(--ok); box-shadow: 0 0 0 3px rgb(74 222 128 / 0.2); }
+.pill.ok::before { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
 .pill.down { color: var(--danger); }
-.pill.down::before { background: #f97066; box-shadow: 0 0 0 3px rgb(249 112 102 / 0.2); }
+.pill.down::before { background: var(--danger-dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger-dot) 20%, transparent); }
 
 .facts { width: 100%; border-collapse: collapse; font-size: 14px; }
 .facts th, .facts td { padding: 9px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
@@ -427,7 +420,6 @@ pre.preview {
 .field input[type="number"] { max-width: 160px; font-variant-numeric: tabular-nums; }
 .field input:focus, .field select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 4px var(--focus-ring); }
 .field.invalid input, .field.invalid select { border-color: var(--danger); }
-.subsection { padding-left: 0; }
 .subsection-head h3 { margin: 0; font-size: 14.5px; }
 .subsection-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 .subsection > .fields { margin-top: 10px; padding-left: 18px; border-left: 2px solid var(--line); }
@@ -470,7 +462,6 @@ body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
 .gate-body { padding: 28px 32px 32px; }
 .gate h1 { margin: 0; font-size: 22px; }
 .gate p { margin: 6px 0 20px; color: var(--muted); font-size: 14.5px; }
-.gate label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 13.5px; }
 .gate .input-row { display: flex; gap: 10px; }
 .gate input {
   flex: 1;
@@ -510,8 +501,7 @@ body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
   transform: translate(-50%, 12px);
   transition: opacity 0.2s, transform 0.2s;
 }
-.toast::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #4ade80; }
-.toast.error::before { background: #f97066; }
+.toast::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger-dot); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 /* ---------- small screens ---------- */

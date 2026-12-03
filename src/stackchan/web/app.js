@@ -12,7 +12,7 @@ const tabs = document.querySelector(".tabs");
 const state = {
   token: null,
   tab: "home",
-  home: { data: null, lines: [], after: 0, started: null, skew: 0, timer: null, busy: false, down: false,
+  home: { data: null, lines: [], skew: 0, timer: null, busy: false, down: false,
           problemsOnly: false },  // the latest /admin/api/status answer, and the log lines shown
   prompts: [],       // catalog entries from the bridge
   drafts: {},        // prompt name -> unsaved text
@@ -36,11 +36,7 @@ function h(tag, props, ...children) {
     else if (key === "value" || key === "checked" || key === "selected" || key === "open") el[key] = value;
     else el.setAttribute(key, value === true ? "" : value);
   }
-  for (const child of children.flat(Infinity)) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : String(child));
-  }
-  return el;
+  return put(el, children);
 }
 
 function put(el, ...children) {
@@ -48,34 +44,48 @@ function put(el, ...children) {
   return el;
 }
 
-const clone = (value) => JSON.parse(JSON.stringify(value));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const SAVE_TITLE = `Save (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+"}S)`;
+const MODES = { local: "Local", realtime: "Realtime" };
 
 let toastTimer;
-function toast(message, kind = "ok") {
+function toast(message) {  // errors only: confirmations show in the save bars
   const el = document.getElementById("toast");
   el.textContent = message;
-  el.className = `toast show ${kind}`;
+  el.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 3400);
 }
 
 function badges(usedBy, mini) {
-  const names = { local: "Local", realtime: "Realtime" };
   return usedBy.map((mode) => h("span", { class: `${mini ? "mini" : "badge"} ${mode}`,
-                                          title: mini ? `Only in ${names[mode]} mode` : null },
-                                mini ? names[mode][0] : names[mode]));
+                                          title: mini ? `Only in ${MODES[mode]} mode` : null },
+                                mini ? MODES[mode][0] : MODES[mode]));
 }
 
 function counts(text) {
-  return `${plural((text.trim().match(/\S+/g) || []).length, "word")} · ${plural(text.length, "character")}`;
+  return `${plural((text.match(/\S+/g) || []).length, "word")} · ${plural(text.length, "character")}`;
 }
 
-function pageHead(title, text, aside, className) {
-  return h("div", { class: `page-head ${className || ""}`.trim() },
-    h("div", {}, h("h1", {}, title), h("p", {}, text)), aside || null);
+function pageHead(title, text, className = "") {
+  return h("div", { class: `page-head ${className}`.trim() }, h("div", {}, h("h1", {}, title), h("p", {}, text)));
+}
+
+// alert: announced to screen readers when it appears; leave it off for notices that redraw with their page.
+function notice(kind, message, { items, actions, alert = true } = {}) {
+  return h("div", { class: `notice ${kind}`, role: alert ? "alert" : null },
+    h("p", {}, message),
+    items && items.length ? h("ul", {}, items.map((text) => h("li", {}, text))) : null,
+    actions ? h("div", { class: "row" }, actions) : null);
+}
+
+const subtle = (label, onclick) => h("button", { type: "button", class: "btn subtle", onclick }, label);
+
+// A sidebar entry; its dot shows while what it points to has unsaved changes.
+function navItem(key, label, onclick, extra) {
+  return h("li", {}, h("button", { type: "button", class: "item", "data-key": key, onclick },
+    h("span", { class: "name" }, label), extra, h("span", { class: "dot", title: "Unsaved" })));
 }
 
 // ---------- API ----------
@@ -88,7 +98,7 @@ async function api(path, { method = "GET", body, etag } = {}) {
   if (etag) headers["If-Match"] = etag;
   let response;
   try {
-    response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    response = await fetch(path, { method, headers, body: JSON.stringify(body) });
   } catch {
     throw new Error("The bridge isn't reachable. Is it still running?");
   }
@@ -100,16 +110,24 @@ async function api(path, { method = "GET", body, etag } = {}) {
   return { status: response.status, ok: response.ok, data, etag: response.headers.get("ETag") };
 }
 
+async function get(path) {
+  const { ok, status, data } = await api(path);
+  if (!ok) throw new Error(data.error || `HTTP ${status}`);
+  return data;
+}
+
 function failed(error) {
-  if (!(error instanceof SignedOut)) toast(error.message, "error");
+  if (!(error instanceof SignedOut)) toast(error.message);
 }
 
 // ---------- token ----------
 
+const hashToken = () => new URLSearchParams(location.hash.slice(1)).get("token");
+
 function readToken() {
-  const match = location.hash.match(/token=([^&]+)/);
-  if (match) {
-    localStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  const token = hashToken();
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
     history.replaceState(null, "", location.pathname + location.search);  // keep the token out of history
   }
   return localStorage.getItem(TOKEN_KEY);
@@ -142,7 +160,7 @@ function showGate(message) {
 document.getElementById("forget").addEventListener("click", () => {
   if (anyUnsaved() && !confirm("Discard unsaved changes?")) return;
   state.drafts = {};
-  if (state.settings) state.draft = clone(state.settings.data);
+  if (state.settings) state.draft = structuredClone(state.settings.data);
   showGate();
 });
 
@@ -153,8 +171,8 @@ async function start() {
   put(app, h("div", { class: "loading" }, "Loading…"));
   try {
     const [prompts, settings, models] = await Promise.all([
-      api("/admin/api/prompts"), api("/admin/api/settings"), api("/admin/api/models")]);
-    state.prompts = prompts.data.prompts;
+      get("/admin/api/prompts"), api("/admin/api/settings"), api("/admin/api/models")]);
+    state.prompts = prompts.prompts;
     loadSettings(settings);
     state.lmstudio = { models: models.data.models || [], error: models.data.error || null };
   } catch (error) {
@@ -162,7 +180,7 @@ async function start() {
     put(app, h("div", { class: "loading" }, error.message));
     return;
   }
-  if (state.selected !== PREVIEW && !state.prompts.some((p) => p.name === state.selected)) state.selected = "personality";
+  if (state.selected !== PREVIEW && !findPrompt(state.selected)) state.selected = "personality";
   document.body.dataset.view = "app";
   render();
 }
@@ -172,7 +190,7 @@ function loadSettings(response) {
   state.settingsError = response.ok ? null
     : response.data.error || `settings.json didn't load (HTTP ${response.status}).`;
   state.settings = response.ok ? { ...response.data, etag: response.etag } : null;
-  state.draft = response.ok ? clone(response.data.data) : null;
+  state.draft = response.ok ? structuredClone(response.data.data) : null;
 }
 
 for (const button of tabs.querySelectorAll("button")) {
@@ -184,7 +202,6 @@ function render() {
   for (const button of tabs.querySelectorAll("button")) {
     button.setAttribute("aria-selected", String(button.dataset.tab === state.tab));
   }
-  clearTimeout(state.home.timer);
   if (state.tab === "home") renderHome();
   else if (state.tab === "prompts") renderPrompts();
   else renderSettings();
@@ -202,7 +219,7 @@ document.addEventListener("keydown", (event) => {
   if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" || document.body.dataset.view !== "app") return;
   event.preventDefault();
   if (state.tab === "settings") saveSettings();
-  else if (state.tab === "prompts" && state.selected !== PREVIEW && promptDirty(state.selected)) savePrompt(state.selected);
+  else if (state.tab === "prompts" && promptDirty(state.selected)) savePrompt(state.selected);
 });
 
 // ---------- home ----------
@@ -287,7 +304,7 @@ function renderHome() {
       state.home.problemsOnly = event.target.checked; fillLog(); } }),
     "Warnings and errors only");
   put(app,
-    pageHead("Home", "StackChan and the bridge at a glance. This page refreshes every 60 seconds."),
+    pageHead("Home", `StackChan and the bridge at a glance. This page refreshes every ${POLL / 1000} seconds.`),
     h("div", { class: "home" },
       h("div", { class: "home-robots", id: "robots" }, block("StackChan", null, h("p", { class: "block-empty" }, "Loading…"))),
       h("div", { id: "bridge" }, block("Bridge", null, h("p", { class: "block-empty" }, "Loading…"))),
@@ -340,23 +357,22 @@ function appendLog(lines) {
   while (box.children.length > KEEP) box.lastChild.remove();
 }
 
+// Returns true when the bridge restarted: it numbers its lines from 1 again, so the log starts over.
 function showHome(data) {
   const home = state.home;
+  const restarted = Boolean(home.data && home.data.started !== data.started);
   home.skew = data.now * 1000 - Date.now();
   home.data = data;
   home.down = false;
-  if (home.started !== null && home.started !== data.started) {
-    // The bridge restarted and numbers its lines from 1 again: start over, and fetch them all next time.
-    Object.assign(home, { started: data.started, lines: [], after: 0 });
+  if (restarted) {
+    home.lines = [];
     fillLog();
   } else {
-    home.started = data.started;
-    home.lines.push(...data.log);
-    home.lines.splice(0, Math.max(0, home.lines.length - KEEP));
-    if (data.log.length) home.after = data.log[data.log.length - 1].id;
+    home.lines = [...home.lines, ...data.log].slice(-KEEP);
     appendLog(data.log);
   }
   showBlocks();
+  return restarted;
 }
 
 async function pollHome() {
@@ -366,18 +382,18 @@ async function pollHome() {
   // A hidden browser tab isn't polled; showing it again polls at once.
   if (home.busy || !onHome() || document.visibilityState !== "visible") return;
   home.busy = true;
+  let wait = POLL;
   try {
-    const result = await api(`/admin/api/status?after=${home.after}`);
-    if (!result.ok) throw new Error(result.data.error || `HTTP ${result.status}`);
-    if (onHome()) showHome(result.data);
+    const restarted = showHome(await get(`/admin/api/status?after=${home.lines.at(-1)?.id ?? 0}`));
+    if (restarted) wait = 0;  // fetch the new bridge's log from its first line now
   } catch (error) {
     if (error instanceof SignedOut) return;
     home.down = true;
-    if (onHome()) showBlocks();
+    showBlocks();
   } finally {
     home.busy = false;
   }
-  if (onHome()) home.timer = setTimeout(pollHome, POLL);
+  if (onHome()) home.timer = setTimeout(pollHome, wait);
 }
 
 document.addEventListener("visibilitychange", pollHome);
@@ -385,33 +401,33 @@ document.addEventListener("visibilitychange", pollHome);
 // ---------- prompts ----------
 
 const findPrompt = (name) => state.prompts.find((p) => p.name === name);
+const draftOf = (prompt) => state.drafts[prompt.name] ?? prompt.text;
+// The prompt as the bridge has it now, for after someone else changed the file.
+const latestPrompt = async (name) => (await get("/admin/api/prompts")).prompts.find((p) => p.name === name);
 
 function promptDirty(name) {
   const prompt = findPrompt(name);
-  return Boolean(prompt && name in state.drafts && state.drafts[name] !== prompt.text);
+  return Boolean(prompt && draftOf(prompt) !== prompt.text);
 }
 
 function renderPrompts() {
-  const item = (name, label, extra) =>
-    h("li", {}, h("button", { type: "button", class: "item", "data-name": name,
-                              onclick: () => select(name) },
-                  h("span", { class: "name" }, label), extra, h("span", { class: "dot", title: "Unsaved" })));
+  const item = (name, label, extra) => navItem(name, label, () => select(name), extra);
   const side = h("nav", { class: "card side", "aria-label": "Prompts" },
     h("ul", {}, state.prompts.map((p) => item(p.name, p.title, p.used_by.length === 1 ? badges(p.used_by, true) : null))),
     h("h3", {}, "Review"),
     h("ul", {}, item(PREVIEW, "Full system prompt")));
   put(app,
     pageHead("Prompts", "Customize StackChan’s personality, spoken replies, and memory summary. Saved edits apply "
-      + "from the next conversation.", null, "wide"),
+      + "from the next conversation.", "wide"),
     h("div", { class: "split" }, side, h("section", { class: "card pane", id: "pane", "aria-live": "polite" })));
   renderPane();
 }
 
 function refreshSide() {
   for (const button of app.querySelectorAll(".item")) {
-    const active = button.dataset.name === state.selected;
+    const active = button.dataset.key === state.selected;
     button.classList.toggle("active", active);
-    button.classList.toggle("dirty", promptDirty(button.dataset.name));
+    button.classList.toggle("dirty", promptDirty(button.dataset.key));
     if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
 }
@@ -436,13 +452,13 @@ function grow(area) {
 function renderEditor(prompt) {
   const pane = document.getElementById("pane");
   const area = h("textarea", { spellcheck: "true", "aria-label": `${prompt.title} prompt` });
-  area.value = prompt.name in state.drafts ? state.drafts[prompt.name] : prompt.text;
+  area.value = draftOf(prompt);
   const count = h("span", {});
   const status = h("span", { class: "state", id: "prompt-state" });
   const revert = h("button", { type: "button", class: "btn",
                                onclick: () => { delete state.drafts[prompt.name]; renderPane(); } }, "Revert");
   const save = h("button", { type: "button", class: "btn primary", onclick: () => savePrompt(prompt.name),
-                             title: `Save (${isMac ? "⌘" : "Ctrl+"}S)` }, "Save");
+                             title: SAVE_TITLE }, "Save");
   const update = () => {
     state.drafts[prompt.name] = area.value;
     const dirty = promptDirty(prompt.name);
@@ -469,21 +485,15 @@ function renderEditor(prompt) {
   requestAnimationFrame(() => grow(area));
 }
 
-function notice(kind, message, items, actions) {
-  const box = document.getElementById("notice");
-  if (!box) return;
-  put(box, h("div", { class: `notice ${kind}`, role: "alert" },
-    h("p", {}, message),
-    items && items.length ? h("ul", {}, items.map((text) => h("li", {}, text))) : null,
-    actions ? h("div", { class: "row" }, actions) : null));
-}
-
 async function savePrompt(name, { overwrite = false } = {}) {
   const prompt = findPrompt(name);
-  const text = name in state.drafts ? state.drafts[name] : prompt.text;
+  const text = draftOf(prompt);
+  const say = (box) => {  // in this prompt's editor, not in another one the user moved to while it saved
+    const slot = document.getElementById("notice");
+    if (slot && state.selected === name) put(slot, box);
+  };
   try {
-    let etag = prompt.etag;
-    if (overwrite) etag = (await api("/admin/api/prompts")).data.prompts.find((p) => p.name === name).etag;
+    const etag = overwrite ? (await latestPrompt(name)).etag : prompt.etag;
     const result = await api(`/admin/api/prompts/${name}`, { method: "PUT", body: { text }, etag });
     if (result.ok) {
       prompt.text = text.replace(/\r\n/g, "\n").trim();
@@ -494,23 +504,21 @@ async function savePrompt(name, { overwrite = false } = {}) {
         document.getElementById("prompt-state").textContent = "Saved · StackChan uses it from the next conversation";
       } else refreshSide();
     } else if (result.status === 400) {
-      notice("error", "Not saved:", (result.data.errors || []).map((e) => e.message));
+      say(notice("error", "Not saved:", { items: (result.data.errors || []).map((e) => e.message) }));
     } else if (result.status === 412) {
-      notice("warn", "This prompt changed on disk after you opened it.", null, [
-        h("button", { type: "button", class: "btn subtle", onclick: () => reloadPrompt(name) }, "Load the version on disk"),
-        h("button", { type: "button", class: "btn subtle", onclick: () => savePrompt(name, { overwrite: true }) },
-          "Overwrite it with mine"),
-      ]);
+      say(notice("warn", "This prompt changed on disk after you opened it.", { actions: [
+        subtle("Load the version on disk", () => reloadPrompt(name)),
+        subtle("Overwrite it with mine", () => savePrompt(name, { overwrite: true })),
+      ] }));
     } else {
-      notice("error", result.data.error || `Not saved (HTTP ${result.status}).`);
+      say(notice("error", result.data.error || `Not saved (HTTP ${result.status}).`));
     }
   } catch (error) { failed(error); }
 }
 
 async function reloadPrompt(name) {
   try {
-    const latest = (await api("/admin/api/prompts")).data.prompts.find((p) => p.name === name);
-    Object.assign(findPrompt(name), latest);
+    Object.assign(findPrompt(name), await latestPrompt(name));
     delete state.drafts[name];
     renderPane();
   } catch (error) { failed(error); }
@@ -523,7 +531,7 @@ async function renderPreview() {
   if (search !== null) query.set("search", search ? "1" : "0");
   let data;
   try {
-    data = (await api(`/admin/api/preview?${query}`)).data;
+    data = await get(`/admin/api/preview?${query}`);
   } catch (error) { failed(error); return; }
   if (state.selected !== PREVIEW) return;  // the user moved on while it loaded
 
@@ -535,9 +543,8 @@ async function renderPreview() {
       + "conversation, head and camera tools depend on the robot’s capabilities."),
     h("div", { class: "controls" },
       h("div", { class: "segmented", role: "group", "aria-label": "Mode" },
-        ["local", "realtime"].map((value) => h("button", { type: "button", "aria-pressed": String(value === backend),
-                                                           onclick: () => choose(value) },
-                                                value === "local" ? "Local" : "Realtime"))),
+        Object.entries(MODES).map(([value, label]) => h("button", { type: "button", "aria-pressed": String(value === backend),
+                                                                    onclick: () => choose(value) }, label))),
       h("label", { class: "check" },
         h("input", { type: "checkbox", checked: data.search, onchange: (event) => {
           state.preview.search = event.target.checked; renderPreview(); } }),
@@ -545,9 +552,8 @@ async function renderPreview() {
       data.search_available ? null
         : h("span", { class: "muted small" }, "Web search is off on this bridge. Set TAVILY_API_KEY to turn it on.")),
     h("div", { class: "pane-body" },
-      unsaved ? h("div", { class: "notice warn" },
-        h("p", {}, `${plural(unsaved, "unsaved prompt")} not shown. Save to include ${unsaved === 1 ? "it" : "them"}.`))
-        : null,
+      unsaved ? notice("warn", `${plural(unsaved, "unsaved prompt")} not shown. Save to include `
+        + `${unsaved === 1 ? "it" : "them"}.`, { alert: false }) : null,
       h("h3", {}, "System prompt", h("span", { class: "muted small" }, counts(data.system))),
       h("pre", { class: "preview" }, data.system),
       h("h3", {}, "Tools", h("span", { class: "muted small" }, plural(data.tools.length, "tool"))),
@@ -571,10 +577,10 @@ function resolve(node) {
   return { ...state.settings.schema.$defs[$ref.split("/").pop()], ...rest };
 }
 
+const draftAt = (path) => path.reduce((object, key) => object[key], state.draft);
+
 function setValue(path, value) {
-  let target = state.draft;
-  for (const key of path.slice(0, -1)) target = target[key];
-  target[path[path.length - 1]] = value;
+  draftAt(path.slice(0, -1))[path.at(-1)] = value;
   clearError(path);
   updateSaveBar();
 }
@@ -586,36 +592,35 @@ function renderSettings() {
   fields.clear();
   if (!state.settings) {
     put(app, pageHead("Settings", SETTINGS_INTRO),
-      h("div", { class: "notice error", role: "alert" }, h("p", {}, state.settingsError),
-        h("div", { class: "row" },
-          h("button", { type: "button", class: "btn subtle", onclick: reloadSettings }, "Try again"))));
+      notice("error", state.settingsError, { actions: [subtle("Try again", reloadSettings)] }));
     return;
   }
   const sections = Object.entries(state.settings.schema.properties)
     .filter(([key]) => !key.startsWith("$"))
-    .map(([key, node]) => section([key], resolve(node)));
+    .map(([key, raw]) => {
+      const node = resolve(raw);
+      const card = section([key], node);
+      const open = () => { card.open = true; card.scrollIntoView({ block: "start" }); };
+      return { card, item: navItem(key, node.title || key, open) };
+    });
   const index = h("nav", { class: "card side", "aria-label": "Settings sections" },
-    h("h3", {}, "settings.json"),
-    h("ul", {}, sections.map((card) => h("li", {}, h("button", {
-      type: "button", class: "item", "data-section": card.id,
-      onclick: () => { card.open = true; card.scrollIntoView({ behavior: "smooth", block: "start" }); },
-    }, h("span", { class: "name" }, card.querySelector("h2").textContent), h("span", { class: "dot" }))))));
+    h("h3", {}, "settings.json"), h("ul", {}, sections.map(({ item }) => item)));
   put(app,
     pageHead("Settings", SETTINGS_INTRO),
     h("div", { class: "split settings" }, index, h("div", {},
       h("div", { id: "settings-banner" }),
-      sections)),
+      sections.map(({ card }) => card))),
     h("div", { class: "savebar" }, h("div", { class: "savebar-inner" },
       h("span", { class: "state", id: "save-state" }),
       h("button", { type: "button", class: "btn", id: "settings-revert", onclick: revertSettings }, "Revert"),
       h("button", { type: "button", class: "btn primary", id: "settings-save", onclick: () => saveSettings(),
-                    title: `Save (${isMac ? "⌘" : "Ctrl+"}S)` }, "Save settings"))));
+                    title: SAVE_TITLE }, "Save settings"))));
   renderBanner();
   updateSaveBar();
 }
 
 function children(path, node) {
-  const value = path.reduce((object, key) => object[key], state.draft);
+  const value = draftAt(path);
   return h("div", { class: "fields" }, Object.entries(node.properties).map(([key, child]) => {
     const resolved = resolve(child);
     return resolved.type === "object" && resolved.properties
@@ -626,7 +631,7 @@ function children(path, node) {
 
 function section(path, node) {
   const message = h("p", { class: "error", hidden: true });
-  const box = h("details", { class: "card section", id: `section-${path[0]}`, open: true },
+  const box = h("details", { class: "card section", open: true },
     h("summary", {}, h("span", { class: "chev", "aria-hidden": "true" }),
       h("span", { class: "section-title" }, h("h2", {}, node.title || path.at(-1)),
         node.description ? h("p", {}, node.description) : null)),
@@ -645,14 +650,6 @@ function subsection(path, node) {
     children(path, node));
   fields.set(path.join("."), { box, message });
   return box;
-}
-
-function numberInput(id, path, node, value) {
-  return h("input", {
-    id, type: "number", step: "1", inputmode: "numeric", min: node.minimum, max: node.maximum,
-    value: value === null || value === undefined ? "" : String(value),
-    oninput: (event) => setValue(path, event.target.value === "" ? null : Number(event.target.value)),
-  });
 }
 
 // A dropdown's options: LM Studio's models for the local model, else the schema's enum or examples. The saved value
@@ -680,7 +677,9 @@ function field(path, node, value) {
     control = h("select", { id, onchange: (event) => setValue(path, event.target.value) },
       options.map((option) => h("option", { value: option.value, selected: option.value === value }, option.label)));
   } else if (node.type === "integer") {
-    control = numberInput(id, path, node, value);
+    control = h("input", { id, type: "number", step: "1", inputmode: "numeric", min: node.minimum, max: node.maximum,
+                           value: value ?? "",
+                           oninput: (event) => setValue(path, event.target.value === "" ? null : Number(event.target.value)) });
   } else {
     control = h("input", { id, type: "text", value: value ?? "", spellcheck: "false", autocomplete: "off",
                            oninput: (event) => setValue(path, event.target.value) });
@@ -700,8 +699,8 @@ function updateSaveBar() {
   const status = document.getElementById("save-state");
   if (!status) return;
   const dirty = !same(state.draft, state.settings.data);
-  for (const button of app.querySelectorAll("[data-section]")) {
-    const key = button.dataset.section.replace("section-", "");
+  for (const button of app.querySelectorAll(".item")) {
+    const key = button.dataset.key;
     button.classList.toggle("dirty", !same(state.draft[key], state.settings.data[key]));
   }
   status.textContent = dirty ? "Unsaved changes" : state.settings.restart_needed ? "Saved · restart the bridge to apply"
@@ -717,8 +716,8 @@ function renderBanner(extra) {
   put(banner, 
     extra || null,
     state.settings.restart_needed
-      ? h("div", { class: "notice warn" },
-          h("p", {}, "settings.json differs from what the running bridge loaded. Restart the bridge to apply it."))
+      ? notice("warn", "settings.json differs from what the running bridge loaded. Restart the bridge to apply it.",
+               { alert: false })
       : null);
 }
 
@@ -735,8 +734,10 @@ function clearError(path) {
   }
 }
 
+const clearErrors = () => fields.forEach(clearOne);  // sections are in fields too, so this clears their marks
+
 function showErrors(errors) {
-  for (const entry of fields.values()) clearOne(entry);
+  clearErrors();
   const unplaced = [];
   let first = null;
   for (const error of errors) {
@@ -751,14 +752,12 @@ function showErrors(errors) {
     if (card) { card.open = true; card.classList.add("invalid"); }
     first = first || entry.box;
   }
-  renderBanner(h("div", { class: "notice error", role: "alert" },
-    h("p", {}, `Not saved: ${plural(errors.length, "problem")} to fix.`),
-    unplaced.length ? h("ul", {}, unplaced.map((text) => h("li", {}, text))) : null));
-  if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+  renderBanner(notice("error", `Not saved: ${plural(errors.length, "problem")} to fix.`, { items: unplaced }));
+  if (first) first.scrollIntoView({ block: "center" });
 }
 
 function revertSettings() {
-  state.draft = clone(state.settings.data);
+  state.draft = structuredClone(state.settings.data);
   renderSettings();
 }
 
@@ -766,30 +765,26 @@ async function saveSettings({ overwrite = false } = {}) {
   if (!state.settings) return;
   if (same(state.draft, state.settings.data) && !overwrite) return;
   try {
-    let etag = state.settings.etag;
-    if (overwrite) etag = (await api("/admin/api/settings")).etag;
-    const sent = clone(state.draft);
+    const etag = overwrite ? (await api("/admin/api/settings")).etag : state.settings.etag;
+    const sent = structuredClone(state.draft);
     const result = await api("/admin/api/settings", { method: "PUT", body: { data: sent }, etag });
     if (result.ok) {
       const draft = state.draft;
       loadSettings(await api("/admin/api/settings"));
       if (!same(draft, sent)) state.draft = draft;  // keep edits made while saving
-      for (const entry of fields.values()) clearOne(entry);
-      for (const card of app.querySelectorAll(".section.invalid")) card.classList.remove("invalid");
+      clearErrors();
       renderBanner();
       updateSaveBar();  // the bar says "Saved · restart the bridge to apply"
     } else if (result.status === 400) {
       showErrors(result.data.errors || [{ path: "", message: result.data.error }]);
     } else if (result.status === 412) {
-      renderBanner(h("div", { class: "notice warn", role: "alert" },
-        h("p", {}, "settings.json changed on disk after you opened it."),
-        h("div", { class: "row" },
-          h("button", { type: "button", class: "btn subtle", onclick: reloadSettings }, "Load the file"),
-          h("button", { type: "button", class: "btn subtle", onclick: () => saveSettings({ overwrite: true }) },
-            "Overwrite it with mine"))));
-      document.getElementById("settings-banner").scrollIntoView({ behavior: "smooth", block: "center" });
+      renderBanner(notice("warn", "settings.json changed on disk after you opened it.", { actions: [
+        subtle("Load the file", reloadSettings),
+        subtle("Overwrite it with mine", () => saveSettings({ overwrite: true })),
+      ] }));
+      document.getElementById("settings-banner").scrollIntoView({ block: "center" });
     } else {
-      toast(result.data.error || `Not saved (HTTP ${result.status}).`, "error");
+      toast(result.data.error || `Not saved (HTTP ${result.status}).`);
     }
   } catch (error) { failed(error); }
 }
@@ -806,7 +801,7 @@ async function reloadSettings() {
 state.token = readToken();
 if (state.token) start(); else showGate();
 window.addEventListener("hashchange", () => {  // a #token= link opened in a tab that already shows the page
-  if (!/token=/.test(location.hash)) return;
+  if (!hashToken()) return;
   state.token = readToken();
   start();
 });
