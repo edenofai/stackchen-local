@@ -12,8 +12,8 @@ const tabs = document.querySelector(".tabs");
 const state = {
   token: null,
   tab: "home",
-  home: { data: null, lines: [], skew: 0, timer: null, busy: false, down: false,
-          problemsOnly: false },  // the latest /admin/api/status answer, and the log lines shown
+  home: { data: null, error: null, lines: [], skew: 0, timer: null, busy: false,
+          problemsOnly: false },  // the latest /admin/api/status answer, why the last request failed, the log lines shown
   prompts: [],       // catalog entries from the bridge
   drafts: {},        // prompt name -> unsaved text
   selected: localStorage.getItem(PROMPT_KEY) || "personality",
@@ -289,9 +289,11 @@ function robotCard(robot, answered) {
     foot ? h("p", { class: "block-foot" }, foot) : null);
 }
 
-function bridgeCard({ started, bridge }, down) {
-  return block("Bridge", down ? pill("down", "Not answering") : pill("ok", "Running"),
-    facts([{ label: "Running since", value: `${clock(started)} · up ${duration(bridgeNow() - started)}` }, ...bridge]));
+function bridgeCard(data, error) {
+  return block("Bridge", error ? pill("down", "Not answering") : pill("ok", "Running"),
+    data && facts([{ label: "Running since", value: `${clock(data.started)} · up ${duration(bridgeNow() - data.started)}` },
+                   ...data.bridge]),
+    error ? h("p", { class: "error" }, error) : null);
 }
 
 // Replace a box's contents only when they read differently, so a refresh doesn't drop a text selection.
@@ -321,13 +323,15 @@ function renderHome() {
 }
 
 function showBlocks() {
-  const { data, down } = state.home;
-  if (!data) return;
-  swap(document.getElementById("robots"), data.robots.length ? data.robots.map((robot) => robotCard(robot, down && data.now))
-    : block("StackChan", pill("", "Not connected"), h("p", { class: "block-empty" },
-        "StackChan hasn't connected since the bridge started. Tap it or say its wake word, and its details "
-        + "show up here.")));
-  swap(document.getElementById("bridge"), bridgeCard(data, down));
+  const { data, error } = state.home;
+  if (!data && !error) return;  // the first answer is still on its way
+  const empty = (status, text) => block("StackChan", status, h("p", { class: "block-empty" }, text));
+  swap(document.getElementById("robots"),
+    !data ? empty(pill("", "Unknown"), "Its details show up once the bridge answers.")
+    : data.robots.length ? data.robots.map((robot) => robotCard(robot, error && data.now))
+    : empty(pill("", "Not connected"), "StackChan hasn't connected since the bridge started. Tap it or say its wake "
+        + "word, and its details show up here."));
+  swap(document.getElementById("bridge"), bridgeCard(data, error));
 }
 
 const shown = (line) => !state.home.problemsOnly || PROBLEMS.has(line.level);
@@ -366,7 +370,7 @@ function showHome(data) {
   const restarted = Boolean(home.data && home.data.started !== data.started);
   home.skew = data.now * 1000 - Date.now();
   home.data = data;
-  home.down = false;
+  home.error = null;
   if (restarted) {
     home.lines = [];
     fillLog();
@@ -390,7 +394,7 @@ async function pollHome() {
     if (restarted) wait = 0;  // fetch the new bridge's log from its first line now
   } catch (error) {
     if (error instanceof SignedOut) return;
-    home.down = true;
+    home.error = error.message;
     showBlocks();
   } finally {
     home.busy = false;
