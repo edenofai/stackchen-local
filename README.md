@@ -39,7 +39,7 @@ The speech models live in `models/`: `Qwen3-ASR-0.6B-8bit` (about 1 GB) and `Kok
 
 Each turn goes through four stages. WebRTC VAD ends the turn after about 0.5 s of silence; push-to-talk ends it when you release. Qwen3-ASR transcribes the turn and detects its language. The agent's reply streams in, and each finished sentence goes to Kokoro and plays while the next is generated. Words before a tool call play while the tool runs. The log prints ASR time and time to first audio for every turn.
 
-StackChan remembers. Conversations are stored per robot, by the `Device-Id` the firmware sends, in `memory.sqlite` (`--memory` moves it), so memory survives reconnects and restarts. Once a conversation outgrows about 6,000 tokens, older turns are folded into a summary and the last 20 messages are kept verbatim. Delete the file to make StackChan forget. Camera photos are never written to it.
+StackChan remembers the conversation until it sleeps. Conversations are stored per robot, by the `Device-Id` the firmware sends, in `memory.sqlite` (`--memory` moves it), so a conversation survives reconnects and bridge restarts. The firmware sleeps after 5 idle minutes with no session open, and its wake shows up only as a new connection. So when a robot reconnects after at least 5 minutes away, it starts a new, blank conversation. Earlier conversations stay in the file but are never read again. Once a conversation outgrows about 6,000 tokens, older turns are folded into a summary and the last 20 messages are kept verbatim. Delete the file to erase every conversation. Camera photos are never written to it.
 
 Kokoro speaks English, Mandarin, Spanish, French, Italian, and Portuguese, following the language Qwen3-ASR heard. Replies containing Chinese characters always use the Mandarin voice. Other languages fall back to the English voice. `--voice zf_xiaoxiao` replaces the voice for that voice's language, which is set by its first letter (see [VOICES.md](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)).
 
@@ -86,7 +86,7 @@ In Realtime mode, web lookups use the OpenAI key with `gpt-5.4-mini` and the Res
 | `audio.py` · `camera.py` | XiaoZhi Opus framing · the one-shot JPEG upload |
 | `tools.py` | Device tool schemas, shared instructions, and tool execution for both backends |
 | `realtime.py` · `search.py` | OpenAI Realtime backend · its OpenAI web search |
-| `local.py` | Local backend: turn-taking, streaming replies into speech, interruptions |
+| `local.py` | Local backend: turn-taking, streaming replies into speech, interruptions, a new conversation per wake |
 | `agent.py` | LangChain agent on LM Studio: tools, SQLite memory and summaries, Tavily search, photos |
 | `vad.py` · `speech.py` · `sentences.py` | WebRTC endpointing · Qwen3-ASR and Kokoro on one MLX thread · speakable sentences |
 

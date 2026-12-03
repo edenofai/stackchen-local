@@ -84,7 +84,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         await mock_server.start_server()
         self.addAsyncCleanup(mock_server.close)
         self.speech = FakeSpeech()
-        backend = Local(self.speech, "Test prompt", "test-model", str(mock_server.make_url("")).rstrip("/"), self.memory)
+        self.lmstudio = str(mock_server.make_url("")).rstrip("/")
+        backend = Local(self.speech, "Test prompt", "test-model", self.lmstudio, self.memory)
         self.client = TestClient(TestServer(make_app("robot-secret", backend)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -169,6 +170,26 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(("assistant", "I looked **left**."), history)
             self.assertEqual(history[-1], ("user", "What did I say?"))
             await device.close()
+
+            # After five minutes away the robot has slept, and it wakes to a blank conversation.
+            with mock.patch("stackchan.local.SLEEP", 0):
+                device, _ = await self.connect([HEAD])
+                self.replies = [sse({"content": "This is our first chat."})]
+                await self.say(device, "What did I say?")
+                await self.reply(device)
+            self.assertEqual([(m["role"], m["content"]) for m in self.requests[3]["messages"][1:]],
+                             [("user", "What did I say?")])
+            await device.close()
+
+    async def test_conversation_survives_bridge_restart(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            await device.close()
+            await self.client.close()  # the old bridge exits
+            restarted = Local(self.speech, "Test prompt", "test-model", self.lmstudio, self.memory)
+            await restarted.start()
+            self.addAsyncCleanup(restarted.stop)
+            self.assertEqual(await restarted.wake("robot-1"), "robot-1#1")
 
     async def test_interrupted_tool_call_is_closed_in_memory(self):
         async with asyncio.timeout(10):

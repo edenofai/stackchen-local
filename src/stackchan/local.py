@@ -19,6 +19,9 @@ from .vad import RATE, Endpointer
 SPOKEN = ("Everything you write is read aloud by a speech synthesizer, so answer in plain spoken "
           "sentences with no Markdown, lists, emoji, or code.")
 STEPS = 12  # graph steps per reply: about five model calls with tool rounds between them
+# The firmware sleeps once it has been idle this many seconds with no session open. A robot away this long has
+# (on battery) slept, and its next connection, from a tap or the wake word, starts a new, blank conversation.
+SLEEP = 300
 
 
 class Local:
@@ -44,6 +47,9 @@ class Local:
         self.search = agent.tavily_search()
         logging.info("Web search: %s", "Tavily" if self.search else "off (set TAVILY_API_KEY to enable)")
         self.memory = await self.stack.enter_async_context(AsyncSqliteSaver.from_conn_string(str(self.memory_path)))
+        # Per robot: how many conversations it has started, and when it was last connected.
+        await self.memory.conn.execute(
+            "CREATE TABLE IF NOT EXISTS robots (device TEXT PRIMARY KEY, wakes INTEGER NOT NULL, seen REAL NOT NULL)")
         await self.speech.load()
 
     async def stop(self):
@@ -51,18 +57,42 @@ class Local:
 
     async def session(self, device):
         logging.info("Device %s connected to local speech with %s", device.id, self.model)
-        await Conversation(self, device).run()
+        thread = await self.wake(device.id)
+        try:
+            await Conversation(self, device, thread).run()
+        finally:
+            await self.leave(device.id)
+
+    async def wake(self, device_id):
+        """Return the robot's conversation thread: a new, blank one if it has been away long enough to sleep."""
+        async with self.memory.lock:
+            async with self.memory.conn.execute("SELECT wakes, seen FROM robots WHERE device = ?",
+                                                (device_id,)) as rows:
+                wakes, seen = await rows.fetchone() or (0, 0.0)
+            if time.time() - seen >= SLEEP:
+                wakes += 1
+                logging.info("Starting conversation %d with device %s", wakes, device_id)
+            await self.memory.conn.execute("INSERT OR REPLACE INTO robots VALUES (?, ?, ?)",
+                                           (device_id, wakes, time.time()))
+            await self.memory.conn.commit()
+        return f"{device_id}#{wakes}"
+
+    async def leave(self, device_id):
+        """The firmware's sleep countdown starts when the session ends."""
+        async with self.memory.lock:
+            await self.memory.conn.execute("UPDATE robots SET seen = ? WHERE device = ?", (time.time(), device_id))
+            await self.memory.conn.commit()
 
 
 class Conversation:
-    def __init__(self, backend, device):
+    def __init__(self, backend, device, thread):
         self.backend, self.device = backend, device
         self.toolbox = Toolbox(device, backend.search)
         self.photo = agent.Photo()
         self.system = "\n\n".join([self.toolbox.instructions(backend.instructions), SPOKEN])
-        # Memory is kept per robot, so it survives reconnects and restarts. One message's tool calls run
-        # one at a time, in order, so a photo is taken after the head turn asked for with it.
-        self.config = {"configurable": {"thread_id": device.id}, "recursion_limit": STEPS, "max_concurrency": 1}
+        # A conversation lasts until the robot sleeps, so it survives reconnects and bridge restarts. One message's
+        # tool calls run one at a time, in order, so a photo is taken after the head turn asked for with it.
+        self.config = {"configurable": {"thread_id": thread}, "recursion_limit": STEPS, "max_concurrency": 1}
         self.vad = Endpointer()
         self.reply = None
 
