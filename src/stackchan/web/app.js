@@ -16,6 +16,7 @@ const state = {
           problemsOnly: false },  // the latest /admin/api/status answer, why the last request failed, the log lines shown
   prompts: [],       // catalog entries from the bridge
   drafts: {},        // prompt name -> unsaved text
+  notices: {},       // prompt name -> what its draft's last save said, shown whenever its editor opens
   selected: localStorage.getItem(PROMPT_KEY) || "personality",
   preview: { backend: "local", search: null },
   settings: null,    // { data, schema, etag, restart_needed }
@@ -160,6 +161,7 @@ function showGate(message) {
 document.getElementById("forget").addEventListener("click", () => {
   if (anyUnsaved() && !confirm("Discard unsaved changes?")) return;
   state.drafts = {};
+  state.notices = {};
   if (state.settings) state.draft = structuredClone(state.settings.data);
   showGate();
 });
@@ -408,6 +410,7 @@ document.addEventListener("visibilitychange", pollHome);
 
 const findPrompt = (name) => state.prompts.find((p) => p.name === name);
 const draftOf = (prompt) => state.drafts[prompt.name] ?? prompt.text;
+const dropDraft = (name) => { delete state.drafts[name]; delete state.notices[name]; };
 // The prompt as the bridge has it now, for after someone else changed the file.
 const latestPrompt = async (name) => (await get("/admin/api/prompts")).prompts.find((p) => p.name === name);
 
@@ -464,7 +467,7 @@ function renderEditor(prompt) {
   const count = h("span", {});
   const status = h("span", { class: "state", id: "prompt-state" });
   const revert = h("button", { type: "button", class: "btn",
-                               onclick: () => { delete state.drafts[prompt.name]; renderPane(); } }, "Revert");
+                               onclick: () => { dropDraft(prompt.name); renderPane(); } }, "Revert");
   const save = h("button", { type: "button", class: "btn primary", onclick: () => savePrompt(prompt.name),
                              title: SAVE_TITLE }, "Save");
   const update = () => {
@@ -486,7 +489,7 @@ function renderEditor(prompt) {
           "in the text. Write {{ and }} for a literal brace.")
       : null,
     h("div", { class: "pane-body" },
-      h("div", { id: "notice" }),
+      h("div", { id: "notice" }, state.notices[prompt.name]),
       h("div", { class: "editor" }, h("div", { class: "editor-bar" }, h("span", {}, `prompts/${prompt.file}`), count), area),
       h("div", { class: "actions" }, status, revert, save)));
   update();
@@ -496,7 +499,8 @@ function renderEditor(prompt) {
 async function savePrompt(name, { overwrite = false } = {}) {
   const prompt = findPrompt(name);
   const text = draftOf(prompt);
-  const say = (box) => {  // in this prompt's editor, not in another one the user moved to while it saved
+  const say = (box) => {  // now if this prompt's editor is open, else when it opens again
+    state.notices[name] = box;
     const slot = document.getElementById("notice");
     if (slot && state.selected === name) put(slot, box);
   };
@@ -506,7 +510,7 @@ async function savePrompt(name, { overwrite = false } = {}) {
     if (result.ok) {
       prompt.text = text.replace(/\r\n/g, "\n").trim();
       prompt.etag = result.data.etag;
-      delete state.drafts[name];
+      dropDraft(name);
       if (state.selected === name && showing("prompts")) {
         renderPane();  // the bar keeps this until the next edit
         document.getElementById("prompt-state").textContent = "Saved · StackChan uses it from the next conversation";
@@ -527,7 +531,7 @@ async function savePrompt(name, { overwrite = false } = {}) {
 async function reloadPrompt(name) {
   try {
     Object.assign(findPrompt(name), await latestPrompt(name));
-    delete state.drafts[name];
+    dropDraft(name);
     renderPane();
   } catch (error) { failed(error); }
 }
