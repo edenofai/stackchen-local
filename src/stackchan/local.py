@@ -12,6 +12,8 @@ from openai import APIError
 
 from . import agent, lmstudio
 from .sentences import Sentences
+from .settings import settings
+from .status import row
 from .tools import Toolbox
 from .vad import RATE, Endpointer
 
@@ -20,6 +22,7 @@ STEPS = 12  # agent graph steps per reply: about five model calls with tool roun
 # The firmware sleeps once it has been idle this many seconds with no session open. A robot away this long has
 # (on battery) slept, and its next connection, from a tap or the wake word, starts a new, blank conversation.
 SLEEP = 300
+CHECK = 10  # seconds Home reuses LM Studio's answer about the model
 
 
 class Local:
@@ -28,6 +31,8 @@ class Local:
     def __init__(self, speech, prompts, model, url, memory):
         self.speech, self.prompts, self.model, self.url, self.memory_path = speech, prompts, model, url, memory
         self.stack = contextlib.AsyncExitStack()
+        self.search = None
+        self.checked = (float("-inf"), None)  # when Home last asked LM Studio, and the row it made
 
     async def start(self):
         try:
@@ -50,6 +55,32 @@ class Local:
 
     async def stop(self):
         await self.stack.aclose()
+
+    async def describe(self):
+        """The rows Home shows about this backend."""
+        return [row("Mode", "Local"), await self.model_row(),
+                row("Speech recognition", settings.speech.asr.rsplit("/", 1)[-1]),
+                row("Speech synthesis", settings.speech.tts.rsplit("/", 1)[-1]),
+                row("Web search", "Tavily") if self.search
+                else row("Web search", "Off", "Set TAVILY_API_KEY to turn it on")]
+
+    async def model_row(self):
+        """The language model and what LM Studio says about it, asked at most every CHECK seconds."""
+        asked, cached = self.checked
+        if time.monotonic() - asked < CHECK:
+            return cached
+        try:
+            listed = await lmstudio.models(self.url, timeout=3)
+        except (ClientError, TimeoutError, ValueError, KeyError):
+            found = row("Language model", self.model, f"LM Studio isn't answering at {self.url}", problem=True)
+        else:
+            model = next((model for model in listed if model["id"] == self.model), None)
+            found = (row("Language model", self.model, "LM Studio doesn't list it", problem=True) if model is None
+                     else row("Language model", self.model, " · ".join(filter(None, [
+                         "Loaded" if model["loaded"] else "Not loaded yet", model["vision"] and "vision",
+                         "tool use" if model["tools"] else "no tool use"]))))
+        self.checked = (time.monotonic(), found)
+        return found
 
     async def session(self, device):
         logging.info("Device %s connected to local speech with %s", device.id, self.model)

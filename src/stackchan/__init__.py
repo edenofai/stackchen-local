@@ -43,14 +43,17 @@ def main():
     from .prompts import PromptError, Prompts
     from .server import make_app
     from .settings import settings  # exits with the reason if settings.json is missing or invalid
+    from .status import Log
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per LM Studio request otherwise
+    log = Log()  # the lines the console's Home page shows
+    logging.getLogger().addHandler(log)
     try:
         prompts = Prompts(settings.path("prompts"))
     except PromptError as exc:
         parser.error(str(exc))
     backend = backend_for(args, parser, settings, prompts)
     logging.info("Edit prompts and settings at http://127.0.0.1:%d/admin", settings.server.port)
-    web.run_app(make_app(token, backend, Admin(prompts)), host=settings.server.host, port=settings.server.port,
+    web.run_app(make_app(token, backend, Admin(prompts, log=log)), host=settings.server.host, port=settings.server.port,
                 access_log=None)

@@ -89,8 +89,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.lmstudio = str(mock_server.make_url("")).rstrip("/")
         self.prompts = make_prompts(self)
-        backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
-        self.client = TestClient(TestServer(make_app("robot-secret", backend)))
+        self.backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
+        self.client = TestClient(TestServer(make_app("robot-secret", self.backend)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -318,6 +318,20 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             with mock.patch("stackchan.device.IDLE", 0.3):
                 device, _ = await self.connect([])
                 self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
+
+    async def test_home_rows(self):
+        rows = {row["label"]: row for row in await self.backend.describe()}
+        self.assertEqual(rows["Mode"]["value"], "Local")
+        model = rows["Language model"]
+        self.assertEqual((model["value"], model["note"], model["problem"]),
+                         ("lmstudio/test-model-mlx", "Loaded · tool use", False))
+        self.assertEqual((rows["Web search"]["value"], rows["Web search"]["problem"]), ("Off", False))
+        self.backend.url = "http://127.0.0.1:9"
+        self.assertEqual((await self.backend.describe())[1], model)  # LM Studio is asked at most every 10 s
+        self.backend.checked = (float("-inf"), None)
+        model = (await self.backend.describe())[1]
+        self.assertTrue(model["problem"])
+        self.assertEqual(model["note"], "LM Studio isn't answering at http://127.0.0.1:9")
 
     async def test_lmstudio_error_is_one_warning(self):
         async with asyncio.timeout(10):

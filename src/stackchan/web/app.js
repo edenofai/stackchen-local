@@ -1,4 +1,5 @@
-// StackChan console: edits prompts/ and settings.json through the bridge's /admin/api.
+// StackChan console: shows how StackChan and the bridge are doing, and edits prompts/ and settings.json
+// through the bridge's /admin/api.
 "use strict";
 
 const TOKEN_KEY = "stackchan-admin-token";
@@ -10,7 +11,9 @@ const tabs = document.querySelector(".tabs");
 
 const state = {
   token: null,
-  tab: "prompts",
+  tab: "home",
+  home: { data: null, lines: [], after: 0, started: null, skew: 0, timer: null, busy: false, down: false,
+          problemsOnly: false },  // the latest /admin/api/status answer, and the log lines shown
   prompts: [],       // catalog entries from the bridge
   drafts: {},        // prompt name -> unsaved text
   selected: localStorage.getItem(PROMPT_KEY) || "personality",
@@ -177,7 +180,9 @@ function render() {
   for (const button of tabs.querySelectorAll("button")) {
     button.setAttribute("aria-selected", String(button.dataset.tab === state.tab));
   }
-  if (state.tab === "prompts") renderPrompts();
+  clearTimeout(state.home.timer);
+  if (state.tab === "home") renderHome();
+  else if (state.tab === "prompts") renderPrompts();
   else renderSettings();
 }
 
@@ -193,7 +198,185 @@ document.addEventListener("keydown", (event) => {
   if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" || document.body.dataset.view !== "app") return;
   event.preventDefault();
   if (state.tab === "settings") saveSettings();
-  else if (state.selected !== PREVIEW && promptDirty(state.selected)) savePrompt(state.selected);
+  else if (state.tab === "prompts" && state.selected !== PREVIEW && promptDirty(state.selected)) savePrompt(state.selected);
+});
+
+// ---------- home ----------
+
+const POLL = 2000;  // ms between Home's status requests
+const KEEP = 300;   // log lines kept, as many as the bridge keeps
+const PROBLEMS = new Set(["warning", "error", "critical"]);
+
+const bridgeNow = () => (Date.now() + state.home.skew) / 1000;
+
+function clock(seconds, withSeconds) {
+  const date = new Date(seconds * 1000);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+                                             second: withSeconds ? "2-digit" : undefined });
+  return bridgeNow() - seconds < 20 * 3600 ? time
+    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+function duration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ${minutes % 60} min`;
+  return `${plural(Math.floor(hours / 24), "day")} ${hours % 24} h`;
+}
+
+const pill = (kind, text) => h("span", { class: `pill ${kind}` }, text);
+
+function block(title, aside, ...body) {
+  return h("section", { class: "card block" }, h("div", { class: "block-head" }, h("h2", {}, title), aside), body);
+}
+
+// rows: [{ label, value, note, problem }]; rows without a value are left out.
+function facts(rows) {
+  return h("table", { class: "facts" }, h("tbody", {}, rows
+    .filter((row) => row.value !== null && row.value !== undefined && row.value !== "")
+    .map((row) => h("tr", { class: row.problem ? "problem" : null },
+      h("th", { scope: "row" }, row.label),
+      h("td", {}, String(row.value), row.note ? h("span", { class: "note" }, row.note) : null)))));
+}
+
+function robotCard(robot) {
+  const known = (value) => value !== null && value !== undefined;
+  const foot = robot.checked
+    ? `Read from StackChan at ${clock(robot.checked)}${robot.connected ? ", and again every minute while connected" : ""}.`
+    : robot.reports === false ? "This firmware doesn't report battery or Wi-Fi."
+    : robot.connected ? "Reading from StackChan…" : null;
+  return block("StackChan", robot.connected ? pill("ok", "Connected") : pill("", "Not connected"),
+    facts([
+      { label: "Last seen", value: robot.connected ? "Now" : `${duration(bridgeNow() - robot.seen)} ago, at ${clock(robot.seen)}` },
+      { label: "Device ID", value: robot.id },
+      { label: "Firmware", value: robot.firmware && [robot.firmware, robot.board].filter(Boolean).join(" · ") },
+      { label: "IP address", value: robot.ip },
+      { label: "Battery", value: known(robot.battery) ? `${robot.battery}%${robot.charging ? ", charging" : ""}` : null },
+      { label: "Wi-Fi", value: robot.wifi && `${robot.wifi}${robot.signal ? ` · ${robot.signal} signal` : ""}` },
+      { label: "Volume", value: known(robot.volume) ? `${robot.volume}%` : null },
+      { label: "Chip temperature", value: known(robot.temperature) ? `${Math.round(robot.temperature)} °C` : null },
+      { label: "Tools", value: robot.tools && (robot.tools.join(", ") || "None reported") },
+    ]),
+    foot ? h("p", { class: "block-foot" }, foot) : null);
+}
+
+function bridgeCard({ started, bridge }, down) {
+  return block("Bridge", down ? pill("down", "Not answering") : pill("ok", "Running"),
+    facts([{ label: "Running since", value: `${clock(started)} · up ${duration(bridgeNow() - started)}` }, ...bridge]));
+}
+
+// Replace a box's contents only when they read differently, so a refresh doesn't drop a text selection.
+function swap(box, ...children) {
+  if (!box) return;
+  const fresh = put(document.createElement("div"), ...children);
+  if (fresh.innerHTML !== box.innerHTML) box.replaceChildren(...fresh.childNodes);
+}
+
+function renderHome() {
+  const filter = h("label", { class: "check" },
+    h("input", { type: "checkbox", checked: state.home.problemsOnly, onchange: (event) => {
+      state.home.problemsOnly = event.target.checked; fillLog(); } }),
+    "Warnings and errors only");
+  put(app,
+    pageHead("Home", "StackChan and the bridge at a glance. This page refreshes every few seconds."),
+    h("div", { class: "home" },
+      h("div", { class: "home-robots", id: "robots" }, block("StackChan", null, h("p", { class: "block-empty" }, "Loading…"))),
+      h("div", { id: "bridge" }, block("Bridge", null, h("p", { class: "block-empty" }, "Loading…"))),
+      h("section", { class: "card block log-card" },
+        h("div", { class: "block-head" }, h("div", {}, h("h2", {}, "Bridge log"),
+          h("p", { class: "block-sub" }, `What the bridge prints in its terminal, the last ${KEEP} lines.`)), filter),
+        h("div", { class: "log", id: "log", role: "log", tabindex: "0", "aria-label": "Bridge log" }))));
+  showBlocks();
+  fillLog();
+  pollHome();
+}
+
+function showBlocks() {
+  const { data, down } = state.home;
+  const status = document.querySelector(".status");
+  status.classList.toggle("down", down);
+  document.getElementById("bridge-status").textContent = down ? "Bridge not answering" : "Connected to the bridge";
+  if (!data) return;
+  swap(document.getElementById("robots"), data.robots.length ? data.robots.map(robotCard)
+    : block("StackChan", pill("", "Not connected"), h("p", { class: "block-empty" },
+        "StackChan hasn't connected since the bridge started. Tap it or say its wake word, and its details "
+        + "show up here.")));
+  swap(document.getElementById("bridge"), bridgeCard(data, down));
+}
+
+const shown = (line) => !state.home.problemsOnly || PROBLEMS.has(line.level);
+
+function logLine(line) {
+  return h("div", { class: "log-line", "data-level": line.level },
+    h("span", { class: "log-time" }, clock(line.time, true)),
+    h("span", { class: "log-text" }, PROBLEMS.has(line.level) ? h("b", {}, line.level.toUpperCase(), " ") : null, line.text));
+}
+
+function fillLog() {
+  const box = document.getElementById("log");
+  if (!box) return;
+  const lines = state.home.lines.filter(shown);
+  put(box, lines.length ? lines.map(logLine)
+    : h("p", { class: "log-empty" }, state.home.problemsOnly ? "No warnings or errors." : "Nothing logged yet."));
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendLog(lines) {
+  const box = document.getElementById("log");
+  const fresh = lines.filter(shown);
+  if (!box || !fresh.length) return;
+  const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 40;  // follow new lines unless scrolled up
+  box.querySelector(".log-empty")?.remove();
+  box.append(...fresh.map(logLine));
+  while (box.children.length > KEEP) box.firstChild.remove();
+  if (pinned) box.scrollTop = box.scrollHeight;
+}
+
+function showHome(data) {
+  const home = state.home;
+  home.skew = data.now * 1000 - Date.now();
+  home.data = data;
+  home.down = false;
+  if (home.started !== null && home.started !== data.started) {
+    // The bridge restarted and numbers its lines from 1 again: start over, and fetch them all next time.
+    Object.assign(home, { started: data.started, lines: [], after: 0 });
+    fillLog();
+  } else {
+    home.started = data.started;
+    home.lines.push(...data.log);
+    home.lines.splice(0, Math.max(0, home.lines.length - KEEP));
+    if (data.log.length) home.after = data.log[data.log.length - 1].id;
+    appendLog(data.log);
+  }
+  showBlocks();
+}
+
+async function pollHome() {
+  const home = state.home;
+  clearTimeout(home.timer);
+  const onHome = () => state.tab === "home" && document.body.dataset.view === "app";
+  if (home.busy || !onHome()) return;
+  if (document.visibilityState === "visible") {
+    home.busy = true;
+    try {
+      const result = await api(`/admin/api/status?after=${home.after}`);
+      if (!result.ok) throw new Error(result.data.error || `HTTP ${result.status}`);
+      if (onHome()) showHome(result.data);
+    } catch (error) {
+      if (error instanceof SignedOut) return;
+      home.down = true;
+      if (onHome()) showBlocks();
+    } finally {
+      home.busy = false;
+    }
+  }
+  if (onHome()) home.timer = setTimeout(pollHome, POLL);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") pollHome();
 });
 
 // ---------- prompts ----------

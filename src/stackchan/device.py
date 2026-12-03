@@ -1,6 +1,7 @@
 """One XiaoZhi device session: messaging, MCP calls, microphone events, and paced playback."""
 
 import asyncio
+import json
 import logging
 import uuid
 
@@ -31,6 +32,7 @@ class Device:
         self.has_mcp = hello.get("features", {}).get("mcp", False)
         self.camera = Camera(f"{vision_url}/{self.session_id}")
         self.tools = set()
+        self.discovered = asyncio.Event()  # set once discover() is done, whatever it found
         self.listening = False
         self.speaking = False
         self.sent_samples = 0
@@ -81,6 +83,7 @@ class Device:
     async def discover(self):
         """Learn which MCP tools the firmware offers. Replies arrive through events()."""
         if not self.has_mcp:
+            self.discovered.set()
             return self.tools
         try:
             await self.rpc("initialize", {"protocolVersion": "2024-11-05",
@@ -94,7 +97,16 @@ class Device:
                     break
         except (TimeoutError, ValueError, KeyError) as exc:
             logging.warning("Device tool discovery incomplete: %r", exc)
+        finally:
+            self.discovered.set()
         return self.tools
+
+    async def read(self, tool):
+        """Call a firmware tool that answers in JSON, such as self.get_device_status, and return its answer."""
+        result = await self.rpc("tools/call", {"name": tool, "arguments": {}})
+        if result.get("isError"):
+            raise ValueError(f"{tool} reported an error")
+        return json.loads(result["content"][0]["text"])
 
     async def events(self):
         """Yield ("audio", pcm) while the mic is open, ("listen", mode), ("stop", None) and ("abort", None)."""

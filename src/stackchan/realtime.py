@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 from . import search
 from .audio import RATE
 from .settings import settings
+from .status import row
 from .tools import Toolbox
 
 
@@ -39,6 +40,11 @@ class Realtime:
 
     async def stop(self):
         pass
+
+    async def describe(self):
+        """The rows Home shows about this backend."""
+        return [row("Mode", "OpenAI Realtime"), row("Model", self.model), row("Voice", REALTIME.voice),
+                row("Web search", "OpenAI", f"Looked up by {search.MODEL}")]
 
     async def session(self, device):
         async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=15)) as client:

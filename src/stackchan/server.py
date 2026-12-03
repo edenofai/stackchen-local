@@ -8,11 +8,13 @@ from aiohttp import ClientError, WSMsgType, web
 from yarl import URL
 
 from .device import Device
+from .status import Robots
 
 
 def make_app(token, backend, admin=None):
-    """backend provides mic_rate, async start(), async stop() and async session(device). admin adds /admin."""
+    """backend provides mic_rate and async start(), stop(), session(device) and describe(). admin adds /admin."""
     cameras = {}
+    robots = Robots()
 
     async def bootstrap(request):
         if not hmac.compare_digest(request.match_info["token"].encode(), token.encode()):
@@ -42,18 +44,22 @@ def make_app(token, backend, admin=None):
             vision_url = URL.build(scheme="http", host=host, port=port, path="/xiaozhi/vision")
             device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"))
             cameras[device.session_id] = device.camera
+            robots.connected(device)
             await device.hello()
-            hang_up = asyncio.create_task(device.hang_up_when_quiet())  # closing ends the backend session
+            # Hanging up closes the socket, which ends the backend session. The watcher reads battery and Wi-Fi.
+            helpers = [asyncio.create_task(device.hang_up_when_quiet()), asyncio.create_task(robots.watch(device))]
             try:
                 await backend.session(device)
             finally:
-                hang_up.cancel()
+                for task in helpers:
+                    task.cancel()
         except (TimeoutError, ValueError, KeyError, ClientError, RuntimeError, OSError) as exc:
             logging.warning("Voice session ended: %s", exc)
             await ws.close(code=1011, message=b"Voice session failed; check the bridge log")
         finally:
             if device is not None:
                 cameras.pop(device.session_id, None)
+                robots.left(device)
             await ws.close()
         return ws
 
@@ -89,5 +95,5 @@ def make_app(token, backend, admin=None):
     app.router.add_get("/xiaozhi/ws", connect)
     app.router.add_post("/xiaozhi/vision/{session}", upload_photo)
     if admin:
-        admin.register(app, token)
+        admin.register(app, token, backend, robots)
     return app

@@ -3,6 +3,7 @@
 import hmac
 import json
 import os
+import time
 from pathlib import Path
 
 from aiohttp import ClientError, web
@@ -10,6 +11,7 @@ from aiohttp import ClientError, web
 from . import lmstudio
 from .prompts import REGISTRY
 from .settings import Conflict, Invalid, SettingsFile, schema, settings
+from .status import Log, row
 from .tools import Toolbox, system_prompt
 
 
@@ -21,12 +23,16 @@ FILES = {"style.css": (WEB / "style.css", "text/css"), "app.js": (WEB / "app.js"
 
 
 class Admin:
-    def __init__(self, prompts, settings_file=None, lmstudio_url=lmstudio.URL):
+    def __init__(self, prompts, settings_file=None, lmstudio_url=lmstudio.URL, log=None):
         self.prompts = prompts
         self.settings_file = settings_file or SettingsFile()
         self.lmstudio_url = lmstudio_url
+        self.log = log or Log()  # main() also hands it every log record
+        self.started = time.time()
+        self.backend = self.robots = None
 
-    def register(self, app, token):
+    def register(self, app, token, backend=None, robots=None):
+        self.backend, self.robots = backend, robots
         expected = f"Bearer {token}".encode()
 
         def authorize(handler):
@@ -41,6 +47,7 @@ class Admin:
         app.router.add_get("/admin/", self.page)
         for name in FILES:
             app.router.add_get(f"/admin/{name}", self.asset)
+        app.router.add_get("/admin/api/status", authorize(self.status))
         app.router.add_get("/admin/api/prompts", authorize(self.list_prompts))
         app.router.add_put("/admin/api/prompts/{name:.+}", authorize(self.save_prompt))
         app.router.add_get("/admin/api/preview", authorize(self.preview))
@@ -56,6 +63,27 @@ class Admin:
         if not file.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(file, headers={"Content-Type": kind, "Cache-Control": "no-cache"})
+
+    async def status(self, request):
+        """Home: the running bridge, the robots it has seen, and the log lines numbered above ?after=."""
+        try:
+            after = int(request.query.get("after", "0"))
+        except ValueError:
+            return problem(400, "after must be a log line number")
+        bridge = [*(await self.backend.describe() if self.backend else []), self.settings_row()]
+        return web.json_response({"now": time.time(), "started": self.started, "bridge": bridge,
+                                  "robots": self.robots.report() if self.robots else [],
+                                  "log": self.log.since(after)})
+
+    def settings_row(self):
+        try:
+            data, _ = self.settings_file.read()
+        except (OSError, ValueError):
+            return row("settings.json", "Unreadable", "Fix it before the bridge next starts", problem=True)
+        if data != settings.model_dump(mode="json"):
+            return row("settings.json", "Changed since the bridge started", "Restart the bridge to apply it",
+                       problem=True)
+        return row("settings.json", "In effect")
 
     async def list_prompts(self, request):
         return web.json_response({"prompts": self.prompts.catalog()})

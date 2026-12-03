@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import os
 import unittest
 from unittest import mock
@@ -7,9 +9,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from stackchan.admin import Admin
+from stackchan.device import Device
 from stackchan.prompts import REGISTRY
 from stackchan.server import make_app
 from stackchan.settings import SettingsFile
+from stackchan.status import INFO, STATUS, Log, Robots, row
+from stackchan.tools import HEAD
 from support import copy_settings, make_prompts
 
 
@@ -25,13 +30,17 @@ class Backend:
     async def session(self, device):
         pass
 
+    async def describe(self):
+        return [row("Mode", "Test")]
+
 
 class AdminTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.prompts = make_prompts(self)
         self.settings_file = copy_settings(self)
-        self.client = TestClient(TestServer(make_app("robot-secret", Backend(),
-                                                     Admin(self.prompts, SettingsFile(self.settings_file)))))
+        self.log = Log()
+        self.client = TestClient(TestServer(make_app("robot-secret", Backend(), Admin(
+            self.prompts, SettingsFile(self.settings_file), log=self.log))))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -49,11 +58,39 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
             asset = await self.client.get(path)
             self.assertEqual((asset.status, asset.content_type), (200, kind), path)
         self.assertEqual((await self.client.get("/admin/settings.py")).status, 404)
-        for method, path in [("GET", "/admin/api/prompts"), ("PUT", "/admin/api/prompts/personality"),
+        for method, path in [("GET", "/admin/api/status"), ("GET", "/admin/api/prompts"),
+                             ("PUT", "/admin/api/prompts/personality"),
                              ("GET", "/admin/api/preview"), ("GET", "/admin/api/settings"),
                              ("PUT", "/admin/api/settings"), ("GET", "/admin/api/models")]:
             for token in ("", "wrong"):
                 self.assertEqual((await self.api(method, path, {}, token=token))[0], 401, (method, path, token))
+
+    async def test_home_status(self):
+        logger = logging.getLogger("stackchan.test-home")
+        logger.addHandler(self.log)
+        self.addCleanup(logger.removeHandler, self.log)
+        logger.setLevel(logging.DEBUG)
+        logger.debug("Not kept")
+        logger.info("Heard (english): hello")
+        status, body, _ = await self.api("GET", "/admin/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["bridge"], [row("Mode", "Test"), row("settings.json", "In effect")])
+        self.assertEqual(body["robots"], [])
+        self.assertLessEqual(body["started"], body["now"])
+        self.assertEqual([(line["level"], line["text"]) for line in body["log"]], [("info", "Heard (english): hello")])
+
+        logger.warning("Timed out waiting for the device camera")
+        _, body, _ = await self.api("GET", f"/admin/api/status?after={body['log'][-1]['id']}")
+        self.assertEqual([(line["level"], line["text"]) for line in body["log"]],
+                         [("warning", "Timed out waiting for the device camera")])
+        self.assertEqual((await self.api("GET", "/admin/api/status?after=x"))[0], 400)
+
+        data = json.loads(self.settings_file.read_text(encoding="utf-8"))
+        data["server"]["port"] += 1
+        self.settings_file.write_text(json.dumps(data), encoding="utf-8")
+        _, body, _ = await self.api("GET", "/admin/api/status")
+        self.assertEqual(body["bridge"][-1], row("settings.json", "Changed since the bridge started",
+                                                 "Restart the bridge to apply it", problem=True))
 
     async def test_edit_a_prompt(self):
         status, body, _ = await self.api("GET", "/admin/api/prompts")
@@ -154,6 +191,58 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
             else:  # LM Studio is not running: the page explains instead of failing
                 self.assertEqual(body["models"], [])
                 self.assertIn("LM Studio is not answering at http://127.0.0.1:9", body["error"])
+
+
+class RobotsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_what_the_firmware_reports(self):
+        reports = {
+            STATUS: {"audio_speaker": {"volume": 70}, "screen": {"brightness": 80},
+                     "battery": {"level": 78, "charging": True},
+                     "network": {"type": "wifi", "ssid": "Home", "signal": "strong"}, "chip": {"temperature": 41.6}},
+            INFO: {"mac_address": "7c:4f:ad:af:51:b0", "application": {"name": "xiaozhi", "version": "2.5.2"},
+                   "board": {"name": "m5stack-stack-chan", "ip": "192.168.1.30", "rssi": -52}},
+        }
+        calls = []
+
+        async def rpc(method, params, timeout=5):
+            calls.append((method, params["name"]))
+            return {"content": [{"type": "text", "text": json.dumps(reports[params["name"]])}], "isError": False}
+
+        robots = Robots()
+        device = Device(None, {"version": 3}, "http://bridge/xiaozhi/vision", device_id="7c:4f:ad:af:51:b0")
+        device.rpc, device.tools = rpc, {STATUS, HEAD}
+        robots.connected(device)
+        watch = asyncio.create_task(robots.watch(device))
+        await asyncio.sleep(0)
+        self.assertEqual(calls, [])  # nothing is read before the robot's tools are known
+        device.discovered.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        watch.cancel()
+        self.assertEqual(calls, [("tools/call", INFO), ("tools/call", STATUS)])
+        [robot] = robots.report()
+        self.assertTrue(robot["connected"])
+        self.assertEqual({key: robot[key] for key in ("id", "firmware", "board", "ip", "battery", "charging", "volume",
+                                                     "wifi", "signal", "temperature", "tools", "reports")}, {
+            "id": "7c:4f:ad:af:51:b0", "firmware": "2.5.2", "board": "m5stack-stack-chan", "ip": "192.168.1.30",
+            "battery": 78, "charging": True, "volume": 70, "wifi": "Home", "signal": "strong", "temperature": 41.6,
+            "tools": ["head"], "reports": True})
+
+        robots.left(device)
+        [robot] = robots.report()
+        self.assertFalse(robot["connected"])
+        self.assertEqual(robot["battery"], 78)  # the last reading stays for Home
+        self.assertNotIn("session", robot)
+
+    async def test_other_firmware_is_left_alone(self):
+        robots = Robots()
+        device = Device(None, {"version": 3}, "http://bridge/xiaozhi/vision")
+        device.rpc = mock.AsyncMock()
+        robots.connected(device)
+        device.discovered.set()
+        await robots.watch(device)  # returns at once: no self.get_device_status to call
+        device.rpc.assert_not_called()
+        self.assertEqual(robots.report()[0]["reports"], False)
 
 
 if __name__ == "__main__":
