@@ -56,7 +56,7 @@ uv run --locked --env-file .env stackchan
 
    For a stock unit over USB, follow **Method A**’s manual steps. Back up NVS first because the sample CSV replaces the partition, including saved Wi-Fi settings. Use your device’s reported partition size and put the full URL above in the `ota_url,data,string,...` row, including the token. Restore your original backup to undo the change. [USB setup guide](https://github.com/rudyll/stackchan-ai-server#method-a--write-nvs-key-recommended) · [Espressif partition tool](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/partition-tables.html#partition-tool-parttool-py)
    
-3. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** Look for the device connection in the bridge log. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
+3. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** It shows up as connected on the [console](#chapter-5-tune-stackchan)’s **Home** page. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
 
 ## Chapter 4. Try a scene
 
@@ -73,11 +73,12 @@ In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect w
 
 ## Chapter 5. Tune StackChan
 
-The bridge serves a console for prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
+The bridge serves a console that shows how StackChan is doing and edits its prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
 
 ![The StackChan console’s Prompts tab. The sidebar lists every prompt by group, and the editor shows prompts/personality.md with Revert and Save buttons.](docs/screenshots/console-prompts.webp)
 
-- **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode.
+- **Home** shows whether StackChan is connected, with its battery, Wi-Fi, and firmware, the models the bridge is running, and the bridge’s log. It refreshes every few seconds.
+- **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode. You can also edit the files by hand. The bridge checks them as the console does: it won’t start with an empty prompt or one missing a placeholder such as `{today}`, and while running it keeps a broken prompt’s last good text and logs a warning.
 - **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
