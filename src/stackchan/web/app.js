@@ -207,8 +207,8 @@ document.addEventListener("keydown", (event) => {
 
 // ---------- home ----------
 
-const POLL = 60000;  // ms between Home's status requests, also made on opening Home or returning to its tab
-const KEEP = 300;   // log lines kept, as many as the bridge keeps
+const POLL = 60000;  // ms between Home's status requests
+const KEEP = 300;    // log lines kept, as many as the bridge keeps
 const PROBLEMS = new Set(["warning", "error", "critical"]);
 
 const bridgeNow = () => (Date.now() + state.home.skew) / 1000;
@@ -318,7 +318,7 @@ function logLine(line) {
     h("span", { class: "log-text" }, PROBLEMS.has(line.level) ? h("b", {}, line.level.toUpperCase(), " ") : null, line.text));
 }
 
-// The log reads newest first.
+// state.home.lines runs oldest first, as the bridge sends it; the log shows newest first.
 function fillLog() {
   const box = document.getElementById("log");
   if (!box) return;
@@ -335,8 +335,8 @@ function appendLog(lines) {
   const { scrollTop, scrollHeight } = box;
   box.querySelector(".log-empty")?.remove();
   box.prepend(...fresh.reverse().map(logLine));
-  // At the top, the new lines show; scrolled down to older ones, the lines being read stay where they were.
-  box.scrollTop = scrollTop && scrollTop + box.scrollHeight - scrollHeight;
+  // Scrolled down to older lines, keep them in view; at the top, show the new ones.
+  box.scrollTop = scrollTop ? scrollTop + box.scrollHeight - scrollHeight : 0;
   while (box.children.length > KEEP) box.lastChild.remove();
 }
 
@@ -363,27 +363,24 @@ async function pollHome() {
   const home = state.home;
   clearTimeout(home.timer);
   const onHome = () => state.tab === "home" && document.body.dataset.view === "app";
-  if (home.busy || !onHome()) return;
-  if (document.visibilityState === "visible") {
-    home.busy = true;
-    try {
-      const result = await api(`/admin/api/status?after=${home.after}`);
-      if (!result.ok) throw new Error(result.data.error || `HTTP ${result.status}`);
-      if (onHome()) showHome(result.data);
-    } catch (error) {
-      if (error instanceof SignedOut) return;
-      home.down = true;
-      if (onHome()) showBlocks();
-    } finally {
-      home.busy = false;
-    }
+  // A hidden browser tab isn't polled; showing it again polls at once.
+  if (home.busy || !onHome() || document.visibilityState !== "visible") return;
+  home.busy = true;
+  try {
+    const result = await api(`/admin/api/status?after=${home.after}`);
+    if (!result.ok) throw new Error(result.data.error || `HTTP ${result.status}`);
+    if (onHome()) showHome(result.data);
+  } catch (error) {
+    if (error instanceof SignedOut) return;
+    home.down = true;
+    if (onHome()) showBlocks();
+  } finally {
+    home.busy = false;
   }
   if (onHome()) home.timer = setTimeout(pollHome, POLL);
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") pollHome();
-});
+document.addEventListener("visibilitychange", pollHome);
 
 // ---------- prompts ----------
 
