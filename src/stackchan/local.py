@@ -12,13 +12,12 @@ from openai import APIError
 
 from . import agent
 from .sentences import Sentences
+from .settings import settings
 from .tools import Toolbox
 from .vad import RATE, Endpointer
 
 
-SPOKEN = ("Everything you write is read aloud by a speech synthesizer, so answer in plain spoken "
-          "sentences with no Markdown, lists, emoji, or code.")
-STEPS = 12  # graph steps per reply: about five model calls with tool rounds between them
+STEPS = settings.local.max_graph_steps  # graph steps per reply
 # The firmware sleeps once it has been idle this many seconds with no session open. A robot away this long has
 # (on battery) slept, and its next connection, from a tap or the wake word, starts a new, blank conversation.
 SLEEP = 300
@@ -27,8 +26,8 @@ SLEEP = 300
 class Local:
     mic_rate = RATE  # the endpointer's rate, which Qwen3-ASR also expects
 
-    def __init__(self, speech, instructions, model, url, memory):
-        self.speech, self.instructions, self.model, self.url, self.memory_path = speech, instructions, model, url, memory
+    def __init__(self, speech, prompts, model, url, memory):
+        self.speech, self.prompts, self.model, self.url, self.memory_path = speech, prompts, model, url, memory
         self.stack = contextlib.AsyncExitStack()
 
     async def start(self):
@@ -43,8 +42,7 @@ class Local:
             logging.warning("LM Studio is not reachable at %s (%s). Start its server before talking.",
                             self.url, str(exc) or type(exc).__name__)
         self.chat = agent.chat_model(self.url, self.model)
-        self.summary = agent.summarizer(self.chat)
-        self.search = agent.tavily_search()
+        self.search = agent.tavily_search(self.prompts)
         logging.info("Web search: %s", "Tavily" if self.search else "off (set TAVILY_API_KEY to enable)")
         self.memory = await self.stack.enter_async_context(AsyncSqliteSaver.from_conn_string(str(self.memory_path)))
         # Per robot: how many conversations it has started, and when it was last connected.
@@ -87,9 +85,11 @@ class Local:
 class Conversation:
     def __init__(self, backend, device, thread):
         self.backend, self.device = backend, device
-        self.toolbox = Toolbox(device, backend.search)
+        backend.prompts.reload()  # prompts edited since the last conversation apply from this one
+        self.toolbox = Toolbox(device, backend.prompts, backend.search)
         self.photo = agent.Photo()
-        self.system = "\n\n".join([self.toolbox.instructions(backend.instructions), SPOKEN])
+        self.system = self.toolbox.instructions(spoken=True)
+        self.summary = agent.summarizer(backend.chat, backend.prompts["local/memory-summary"])
         # A conversation lasts until the robot sleeps, so it survives reconnects and bridge restarts. One message's
         # tool calls run one at a time, in order, so a photo is taken after the head turn asked for with it.
         self.config = {"configurable": {"thread_id": thread}, "recursion_limit": STEPS, "max_concurrency": 1}
@@ -98,7 +98,7 @@ class Conversation:
 
     def agent(self):
         backend = self.backend
-        return agent.build(backend.chat, self.toolbox, self.photo, self.system, backend.memory, backend.summary)
+        return agent.build(backend.chat, self.toolbox, self.photo, self.system, backend.memory, self.summary)
 
     async def run(self):
         discovery = asyncio.create_task(self.device.discover())

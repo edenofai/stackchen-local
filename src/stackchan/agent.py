@@ -10,20 +10,14 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 
+from .settings import settings
 
-MODEL = "qwen3.6-35b-a3b"  # matched against LM Studio's model ids, so -mlx and qwen/ variants both work
-SUMMARY = """You keep the long-term memory of StackChan, a desk robot companion. Rewrite the conversation
-below as a short summary to remember: who the user is, their name, preferences, plans and feelings, facts
-they shared, promises StackChan made, and topics worth returning to. Skip small talk and tool details.
-Respond only with the summary.
 
-{messages}"""
-BRIEF = "Answer in one or two short spoken sentences with the key fact and one source."
+LOCAL = settings.local
 
 
 def chat_model(url, model):
-    # Spoken replies cannot wait for a hidden chain of thought.
-    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort="none")
+    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort=LOCAL.reasoning_effort)
 
 
 def pick_model(available, wanted):
@@ -33,18 +27,19 @@ def pick_model(available, wanted):
     return next((model for model in available if wanted in model), wanted)
 
 
-def summarizer(model):
+def summarizer(model, prompt):
     """Fold old turns into a summary once the conversation outgrows a fast prompt."""
-    return SummarizationMiddleware(model, trigger=("tokens", 6000), keep=("messages", 20), summary_prompt=SUMMARY)
+    return SummarizationMiddleware(model, trigger=("tokens", LOCAL.summary.trigger_tokens),
+                                   keep=("messages", LOCAL.summary.keep_messages), summary_prompt=prompt)
 
 
-def tavily_search():
+def tavily_search(prompts, max_results=3, excerpt_chars=300):
     """Return an async search(query) -> dict backed by Tavily, or None without TAVILY_API_KEY."""
     if not os.environ.get("TAVILY_API_KEY"):
         return None
     from langchain_tavily import TavilySearch
 
-    tavily = TavilySearch(max_results=3, include_answer=True)
+    tavily = TavilySearch(max_results=max_results, include_answer=True)
 
     async def search(query):
         try:
@@ -52,15 +47,14 @@ def tavily_search():
         except Exception as exc:  # network, quota, or API errors all mean "could not verify"
             logging.warning("Tavily search failed (%s)", type(exc).__name__)
             return {"error": "The web lookup failed. Tell the user you could not verify the answer."}
-        answer, results = found.get("answer"), found.get("results", [])[:3]
+        answer, results = found.get("answer"), found.get("results", [])[:max_results]
         if not results:
             return {"error": "No results were found for this lookup."}
         logging.info("Tavily search returned %d source(s)", len(results))
         # With Tavily's answer, page excerpts only tempt a spoken reply into reading every source aloud.
         sources = [{"title": r.get("title"), "url": r.get("url"),
-                    **({} if answer else {"content": (r.get("content") or "")[:300]})} for r in results]
-        # Measured on qwen3.6-35b-a3b: this note cut spoken weather answers from ~63 words to ~27.
-        return {**({"answer": answer} if answer else {}), "sources": sources, "note": BRIEF}
+                    **({} if answer else {"content": (r.get("content") or "")[:excerpt_chars]})} for r in results]
+        return {**({"answer": answer} if answer else {}), "sources": sources, "note": prompts["local/search-note"]}
 
     return search
 

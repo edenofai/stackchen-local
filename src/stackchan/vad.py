@@ -6,7 +6,7 @@ import webrtcvad
 
 
 RATE = 16000
-FRAME_MS = 30
+FRAME_MS = 30  # WebRTC VAD takes 10, 20 or 30 ms frames
 FRAME_BYTES = RATE * FRAME_MS // 1000 * 2
 
 

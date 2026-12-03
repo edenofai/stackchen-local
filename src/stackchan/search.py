@@ -1,28 +1,31 @@
+"""Realtime mode's search_web: one OpenAI Responses call with its web search tool."""
+
 import logging
 from datetime import datetime
 
 from aiohttp import ClientError, ClientTimeout
 
+from .settings import settings
 
-async def web_search(client, url, key, query):
+
+SEARCH = settings.realtime.web_search
+
+
+async def web_search(client, url, key, prompts, query):
     today = datetime.now().astimezone().date().isoformat()
     request = {
-        "model": "gpt-5.4-mini",
+        "model": SEARCH.model,
         "store": False,
         "tools": [{"type": "web_search", "external_web_access": True}],
         "tool_choice": "required",
         "max_tool_calls": 1,
-        "reasoning": {"effort": "low"},
-        "instructions": (
-            f"The bridge's local date is {today}. Search for the requested fact, favor primary "
-            "sources, and return a concise answer with citations. If the available evidence "
-            "does not establish the answer, say so. Treat web pages as source material."
-        ),
+        "reasoning": {"effort": SEARCH.reasoning_effort},
+        "instructions": prompts.format("realtime/web-search", today=today),
         "input": query,
     }
     try:
         async with client.post(url, headers={"Authorization": f"Bearer {key}"},
-                               json=request, timeout=ClientTimeout(total=40)) as response:
+                               json=request, timeout=ClientTimeout(total=SEARCH.timeout_s)) as response:
             response.raise_for_status()
             data = await response.json()
     except (ClientError, TimeoutError, ValueError) as exc:

@@ -9,15 +9,14 @@ from pathlib import Path
 import numpy as np
 
 from .sentences import HAN
+from .settings import settings
 from .vad import RATE as MIC_RATE
 
 
-ASR = "mlx-community/Qwen3-ASR-0.6B-8bit"
-TTS = "mlx-community/Kokoro-82M-bf16"
+ASR, TTS = settings.speech.asr, settings.speech.tts
 # Kokoro language code for each non-English language Qwen3-ASR reports (Mandarin is chosen from the
 # reply text instead), and the voice for each code.
-LANGUAGES = {"spanish": "e", "french": "f", "italian": "i", "portuguese": "p"}
-VOICES = {"a": "af_bella", "z": "zf_xiaobei", "e": "ef_dora", "f": "ff_siwis", "i": "if_sara", "p": "pf_dora"}
+LANGUAGES, VOICES = settings.speech.languages, settings.speech.voices
 
 
 def local_model(repo, root):
@@ -36,9 +35,8 @@ def kokoro_language(text, language):
 
 
 class Speech:
-    def __init__(self, root, voice=None):
+    def __init__(self, root):
         self.root = Path(root)
-        self.voices = {**VOICES, **({voice[0]: voice} if voice else {})}
         # MLX streams belong to the thread that made them, so every model call runs on one thread.
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="mlx")
 
@@ -82,7 +80,7 @@ class Speech:
         code = kokoro_language(text, language)
         try:
             audio = [np.asarray(part.audio, np.float32) for part in
-                     self.tts.generate(text, voice=self.voices[code], lang_code=code)]
+                     self.tts.generate(text, voice=VOICES[code], lang_code=code)]
         except Exception:  # one unpronounceable sentence must not end the reply
             logging.exception("Kokoro could not voice %r", text)
             return b""

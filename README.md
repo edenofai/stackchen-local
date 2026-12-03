@@ -2,15 +2,14 @@
 
 ![StackChan, The Local Agent Saga. A smiling robot towers over a keycap city at sunset.](docs/banners/pocket-kaiju-hero.webp)
 
-> A tap wakes the little robot. “Smile, look left, and say hello.”
 
-A Python bridge connects the factory **AI.AGENT** app on your M5Stack StackChan to your Mac. Run the agent locally on Apple Silicon or stream the conversation through OpenAI Realtime.
+A customized stack connects the factory **AI.AGENT** app on your M5Stack StackChan to your Mac. Run the agent locally on Apple Silicon or stream the conversation through OpenAI Realtime.
 
-[Power up](#chapter-1-power-up) · [Choose a voice](#chapter-2-choose-a-voice) · [Connect the robot](#chapter-3-make-contact) · [Try a scene](#chapter-4-try-a-scene)
+[Power up](#chapter-1-power-up) · [Choose a voice](#chapter-2-choose-a-voice) · [Connect the robot](#chapter-3-make-contact) · [Try a scene](#chapter-4-try-a-scene) · [Tune StackChan](#chapter-5-tune-stackchan)
 
 ## Chapter 1. Power up
 
-You’ll need a Mac, Python 3.13 or newer, `uv`, and native Opus. On a fresh checkout, copy the example settings into `.env`.
+You’ll need a Mac, Python 3.13 or newer, `uv`, and native Opus. On a fresh checkout, copy the example environment file into `.env`.
 
 ```sh
 brew install uv opus
@@ -27,7 +26,7 @@ Run `openssl rand -hex 24` and paste the result as `STACKCHAN_TOKEN` in `.env`. 
 
 Qwen3-ASR listens, an LM Studio model handles the conversation, and Kokoro speaks. Audio, photos, and reasoning stay on your Mac. Add `TAVILY_API_KEY` to send web searches to Tavily.
 
-Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge defaults to `qwen3.6-35b-a3b`. To switch, pass a tool-capable model ID with `--model` and choose a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
+Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge defaults to `qwen3.6-35b-a3b`. To switch, set `local.model` in `settings.json` to a tool-capable model ID, and choose a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
 
 ```sh
 uv sync --locked --extra local
@@ -47,7 +46,8 @@ uv run --locked --env-file .env stackchan
 
 ## Chapter 3. Make contact
 
-1. Put the Mac and robot on the same trusted LAN. StackChan uses 2.4 GHz Wi-Fi, and the bridge uses HTTP and WebSocket on TCP port `12800`. Allow incoming connections if macOS asks.
+1. Put the Mac and robot on the same trusted LAN. StackChan uses 2.4 GHz Wi-Fi, and the bridge uses HTTP and WebSocket on TCP port `12800`, set by `server.port` in `settings.json`. Allow incoming connections if macOS asks.
+
 2. Set the robot’s XiaoZhi **OTA URL** to the following, using your Mac’s LAN IPv4 address and the token from `.env`. The setting is `wifi` → `ota_url` in NVS. [XiaoZhi firmware lookup](https://github.com/78/xiaozhi-esp32/blob/v2.5.2/main/ota.cc#L51)
 
    ```text
@@ -55,6 +55,7 @@ uv run --locked --env-file .env stackchan
    ```
 
    For a stock unit over USB, follow **Method A**’s manual steps. Back up NVS first because the sample CSV replaces the partition, including saved Wi-Fi settings. Use your device’s reported partition size and put the full URL above in the `ota_url,data,string,...` row, including the token. Restore your original backup to undo the change. [USB setup guide](https://github.com/rudyll/stackchan-ai-server#method-a--write-nvs-key-recommended) · [Espressif partition tool](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/partition-tables.html#partition-tool-parttool-py)
+   
 3. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** Look for the device connection in the bridge log. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
 
 ## Chapter 4. Try a scene
@@ -66,16 +67,27 @@ uv run --locked --env-file .env stackchan
 | “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
 
-Head movement and camera access depend on the tools the firmware exposes. Add `--instructions-file personality.md` to either launch command to try the included personality. Use `--voice` to change the Kokoro voice in local mode. [Example personality](personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
+Head movement and camera access depend on the tools the firmware exposes. StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, `speech.voices` in `settings.json` picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
 
-In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite. Use `--memory` to choose another database.
+In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite. Set `paths.memory` in `settings.json` to choose another database.
+
+## Chapter 5. Tune StackChan
+
+The bridge serves a console for prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
+
+- **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode.
+- **Settings** edits `settings.json`: models, voices, the server address, and file locations. Robot timings and head limits stay in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
+
+Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
 
 ## Behind the story
 
-The bridge handles XiaoZhi connections, and both backends share the same device tools. [Bridge](src/stackchan/server.py) · [Local](src/stackchan/local.py) · [Realtime](src/stackchan/realtime.py) · [Device tools](src/stackchan/tools.py)
+The bridge handles XiaoZhi connections, and both backends share the same device tools. [Bridge](src/stackchan/server.py) · [Local](src/stackchan/local.py) · [Realtime](src/stackchan/realtime.py) · [Device tools](src/stackchan/tools.py) · [Console](src/stackchan/admin.py)
 
 Run the tests on an Apple Silicon Mac without a robot, models, or API credits.
 
 ```sh
 uv run --locked --extra local python -m unittest discover -s tests -v
 ```
+
+After changing the settings models in `src/stackchan/settings.py`, regenerate the schema with `uv run --locked python -m stackchan.settings`.

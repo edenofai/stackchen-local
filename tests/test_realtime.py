@@ -11,10 +11,11 @@ import opuslib_next as opus
 
 from stackchan.audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from stackchan.camera import CAMERA
-from stackchan.device import LEAD, SETTLE, Device
+from stackchan.device import Device
 from stackchan.realtime import MODEL, Realtime
 from stackchan.server import make_app
 from stackchan.tools import HEAD
+from support import make_prompts
 
 
 class BridgeTest(unittest.IsolatedAsyncioTestCase):
@@ -40,6 +41,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body["tool_choice"], "required")
             self.assertTrue(body["tools"][0]["external_web_access"])
             self.assertEqual(body["max_tool_calls"], 1)
+            self.assertEqual(body["model"], "gpt-5.4-mini")
+            self.assertRegex(body["instructions"], r"^The bridge's local date is \d{4}-\d\d-\d\d\. ")
             if body["input"] == "fail":
                 raise web.HTTPServiceUnavailable()
             self.assertEqual(body["input"], "weather forecast for Shanghai today")
@@ -53,7 +56,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         mock = TestServer(upstream)
         await mock.start_server()
         self.addAsyncCleanup(mock.close)
-        backend = Realtime("test-key", MODEL, "Test prompt", str(mock.make_url("/v1/realtime").with_scheme("ws")),
+        self.prompts = make_prompts(self)
+        backend = Realtime("test-key", MODEL, self.prompts, str(mock.make_url("/v1/realtime").with_scheme("ws")),
                            str(mock.make_url("/v1/responses")))
         bridge = make_app("robot-secret", backend)
         self.client = TestClient(TestServer(bridge))
@@ -85,7 +89,11 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             api = await self.connected.get()
             config = (await self.events.get())["session"]
             self.assertEqual(config["audio"]["input"]["format"]["rate"], 24000)
+            self.assertEqual(config["audio"]["output"]["voice"], "marin")
             self.assertIn("search_web", [t["name"] for t in config["tools"]])
+            # Realtime speaks natively, so it gets the system prompt without the speech synthesizer rule.
+            self.assertEqual(config["instructions"], "\n\n".join(self.prompts[name] for name in (
+                "personality", "system/search", "system/camera", "system/goodbye")))
 
             async def answer(method, result):
                 envelope = await device.receive_json()
@@ -238,7 +246,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             truncate = await self.events.get()
             self.assertEqual(truncate["item_id"], "i1")
             # Only audio the device could have played counts, not the frames queued ahead.
-            self.assertLessEqual(truncate["audio_end_ms"], LEAD * 1000 + FRAME_MS)
+            self.assertLessEqual(truncate["audio_end_ms"], Device.LEAD * 1000 + FRAME_MS)
             sent = 1
             while (message := await device.receive()).type == WSMsgType.BINARY:
                 sent += 1
@@ -272,7 +280,7 @@ class PacingTest(unittest.IsolatedAsyncioTestCase):
         (started, kind), (first_audio, _) = sent[:2]
         self.assertEqual(kind, "tts")
         # The device discards audio that arrives before it has switched to speaking.
-        self.assertGreaterEqual(first_audio - started, SETTLE - 0.01)
+        self.assertGreaterEqual(first_audio - started, Device.SETTLE - 0.01)
         await asyncio.sleep(2 * FRAME_MS / 1000 + 0.1)  # both frames have played; the device is quiet
         await device.play(bytes(FRAME_BYTES))
         # The quiet spell is not counted as playback, so truncation stays accurate.

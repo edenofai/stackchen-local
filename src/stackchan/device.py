@@ -10,11 +10,6 @@ from .audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from .camera import Camera
 
 
-# Seconds of audio kept queued on the device to ride out Wi-Fi stalls. The device queues up to
-# 20 frames (2.4 s) and drops the rest. A tap or wake word lets this queue play out before it listens.
-LEAD = 0.5
-# After "tts start" the device discards audio until its main loop has switched to speaking.
-SETTLE = 0.15
 # The firmware leaves listening, and can later sleep, only once the server closes the session. XiaoZhi's own
 # server closes it after a goodbye or 120 s without speech; this bridge does the same.
 IDLE = 120
@@ -22,6 +17,12 @@ GOODBYE = 3  # quiet seconds after StackChan's goodbye, enough for queued audio 
 
 
 class Device:
+    # Seconds of audio kept queued on the device to ride out Wi-Fi stalls. The device queues up to
+    # 20 frames (2.4 s) and drops the rest. A tap or wake word lets this queue play out before it listens.
+    LEAD = 0.5
+    # After "tts start" the device discards audio until its main loop has switched to speaking.
+    SETTLE = 0.15
+
     def __init__(self, ws, hello, vision_url, mic_rate=RATE, device_id=None):
         self.ws = ws
         self.id = device_id or "stackchan"  # XiaoZhi firmware sends its MAC address as Device-Id
@@ -141,7 +142,7 @@ class Device:
             del self._pcm[:FRAME_BYTES]
             await self.start_speaking()
             if self._clock is None:
-                await asyncio.sleep(self._started + SETTLE - loop.time())
+                await asyncio.sleep(self._started + self.SETTLE - loop.time())
                 if epoch != self._epoch:
                     break
                 self._clock = loop.time()
@@ -151,8 +152,8 @@ class Device:
             await self.ws.send_bytes(self.audio.encode(frame))
             self.sent_samples += SAMPLES
             queued = self._clock + self.sent_samples / RATE - loop.time()
-            if queued > LEAD:
-                await asyncio.sleep(queued - LEAD)
+            if queued > self.LEAD:
+                await asyncio.sleep(queued - self.LEAD)
         if final and epoch == self._epoch:
             await self.stop()
 

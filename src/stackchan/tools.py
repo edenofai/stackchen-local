@@ -8,35 +8,7 @@ import logging
 from .camera import CAMERA
 
 
-INSTRUCTIONS = (
-    "You are StackChan, a small desk robot. Answer naturally and briefly in the "
-    "language the user speaks. Use your face to express emotion when appropriate. "
-    "When asked to turn your head, use the head tool. Only claim a movement succeeded "
-    "after a successful tool result."
-)
-CAMERA_INSTRUCTIONS = (
-    "When the user asks what you see, what they are holding, or asks you to inspect a real object, "
-    "call take_photo once and answer from the returned image. If asked just to turn or look left or "
-    "right, use look alone. Use the previous photo for follow-up questions unless a new view is "
-    "requested. If capture fails or the image is unclear, tell the user. Only capture on request."
-)
-SEARCH_INSTRUCTIONS = (
-    "Use search_web before answering questions about current or changing public facts, "
-    "such as news, forecasts, scores, release versions or prices, and when asked to look something up. "
-    "Ask for a location if needed. For ordinary conversation or stable facts, answer directly. "
-    "After searching, briefly answer in the user's language and name the source aloud. "
-    "If the lookup fails, say you could not verify that fact. Do not guess or automatically retry."
-)
-GOODBYE_INSTRUCTIONS = (
-    "When the user says goodbye or good night, or asks you to sleep or stop listening, call end_conversation, "
-    "then say a short goodbye. After it you stop listening until the user wakes you again."
-)
-FACES = ["neutral", "happy", "angry", "sad", "sleepy", "doubtful"]
 HEAD = "self.robot.set_head_angles"
-YAW, PITCH = (-128, 128), (5, 85)  # head limits in degrees
-# set_head_angles returns as soon as the servos start. At this speed the firmware's critically damped
-# spring brings even a 90° turn within about 2° of its target in HEAD_SETTLE seconds.
-HEAD_SPEED, HEAD_SETTLE = 150, 1.2
 MAX_QUERY = 400  # Tavily's query limit, and ample for a spoken question
 
 
@@ -46,54 +18,65 @@ def spec(name, description, properties):
                            "required": list(properties), "additionalProperties": False}}
 
 
-FACE = spec("show_emotion", "Change the expression on your screen.", {
-    "emotion": {"type": "string", "enum": FACES},
-})
-LOOK = spec("look", "Set your head position in degrees. Negative yaw is your left.", {
-    "yaw": {"type": "integer", "minimum": YAW[0], "maximum": YAW[1]},
-    "pitch": {"type": "integer", "minimum": PITCH[0], "maximum": PITCH[1]},
-})
-PHOTO = spec("take_photo", "Capture one new photo when the user asks to see, identify, read, "
-             "or describe something in front of the robot.", {})
-END = spec("end_conversation", "Stop listening after your goodbye, when the user says goodbye or good night "
-           "or asks you to sleep.", {})
-SEARCH = spec("search_web", "Look up current public facts and return a sourced answer.", {
-    "query": {"type": "string", "description": "A standalone question with relevant place and date."},
-})
+def system_prompt(prompts, search, spoken=False):
+    """The personality, then guidance for the tools; spoken adds the plain-speech rule a synthesizer needs."""
+    return "\n\n".join([prompts["personality"], *([prompts["system/search"]] if search else []),
+                        prompts["system/camera"], prompts["system/goodbye"],
+                        *([prompts["system/spoken"]] if spoken else [])])
 
 
 class Toolbox:
     """Runs the model's tool calls against one device. search is an async (query) -> dict, or None."""
 
-    def __init__(self, device, search=None):
+    FACES = ["neutral", "happy", "angry", "sad", "sleepy", "doubtful"]
+    YAW, PITCH = (-128, 128), (5, 85)  # head limits in degrees
+    # set_head_angles returns as soon as the servos start. At this speed the firmware's critically damped
+    # spring brings even a 90° turn within about 2° of its target in HEAD_SETTLE seconds.
+    HEAD_SPEED, HEAD_SETTLE = 150, 1.2
+
+    def __init__(self, device, prompts, search=None):
         self.device = device
+        self.prompts = prompts
         self.search = search
         self.photo_taken = False
         self.head_still_at = 0.0  # event loop time when the last head turn has settled
 
-    def instructions(self, personality):
-        return "\n\n".join([personality, *([SEARCH_INSTRUCTIONS] if self.search else []), CAMERA_INSTRUCTIONS,
-                            GOODBYE_INSTRUCTIONS])
+    def instructions(self, spoken=False):
+        return system_prompt(self.prompts, self.search is not None, spoken)
+
+    @classmethod
+    def tool_specs(cls, prompts, search, head, camera):
+        """The tools a session offers: search when a backend has it, head and camera when the robot does."""
+        face = {"emotion": {"type": "string", "enum": cls.FACES}}
+        tools = [spec("show_emotion", prompts["tools/show_emotion"], face),
+                 spec("end_conversation", prompts["tools/end_conversation"], {})]
+        if search:
+            tools.append(spec("search_web", prompts["tools/search_web"], {
+                "query": {"type": "string", "description": prompts["tools/search_web-query"]}}))
+        if head:
+            tools.append(spec("look", prompts["tools/look"], {
+                "yaw": {"type": "integer", "minimum": cls.YAW[0], "maximum": cls.YAW[1]},
+                "pitch": {"type": "integer", "minimum": cls.PITCH[0], "maximum": cls.PITCH[1]},
+            }))
+        if camera:
+            tools.append(spec("take_photo", prompts["tools/take_photo"], {}))
+        return tools
 
     def specs(self):
-        tools = [FACE, END, *([SEARCH] if self.search else [])]
-        if HEAD in self.device.tools:
-            tools.append(LOOK)
-        if CAMERA in self.device.tools:
-            tools.append(PHOTO)
-        return tools
+        return self.tool_specs(self.prompts, self.search is not None, HEAD in self.device.tools,
+                               CAMERA in self.device.tools)
 
     async def call(self, name, arguments):
         """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model."""
         try:
             args = json.loads(arguments or "{}")
-            if name == "show_emotion" and args.get("emotion") in FACES:
+            if name == "show_emotion" and args.get("emotion") in self.FACES:
                 await self.device.send("llm", emotion=args["emotion"])
                 return {"sent": args["emotion"]}, None
             if name == "end_conversation":
                 self.device.goodbye = True
                 self.device.note_activity()  # the goodbye may come in a follow-up reply
-                return {"success": True, "message": "Say a short goodbye now. You stop listening after it."}, None
+                return {"success": True, "message": self.prompts["tools/end_conversation-result"]}, None
             if name == "search_web" and self.search:
                 query = args["query"]
                 if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
@@ -101,11 +84,11 @@ class Toolbox:
                 return await self.search(query.strip()), None
             if name == "look" and HEAD in self.device.tools:
                 yaw, pitch = args["yaw"], args["pitch"]
-                if (type(yaw) is int and YAW[0] <= yaw <= YAW[1]
-                        and type(pitch) is int and PITCH[0] <= pitch <= PITCH[1]):
+                if (type(yaw) is int and self.YAW[0] <= yaw <= self.YAW[1]
+                        and type(pitch) is int and self.PITCH[0] <= pitch <= self.PITCH[1]):
                     result = await self.device.rpc("tools/call", {"name": HEAD, "arguments": {
-                        "yaw": yaw, "pitch": pitch, "speed": HEAD_SPEED}})
-                    self.head_still_at = asyncio.get_running_loop().time() + HEAD_SETTLE
+                        "yaw": yaw, "pitch": pitch, "speed": self.HEAD_SPEED}})
+                    self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
                     return result, None
             if name == "take_photo" and CAMERA in self.device.tools:
                 if self.photo_taken:
@@ -114,7 +97,7 @@ class Toolbox:
                 await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())
                 jpeg = await self.device.camera.take_photo(self.device.rpc)
                 image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-                return {"success": True, "message": "Answer the user's visual question from the attached photo."}, image
+                return {"success": True, "message": self.prompts["tools/take_photo-result"]}, image
             return {"error": "Unavailable action or out-of-range arguments"}, None
         except TimeoutError:
             return {"error": "Device did not acknowledge the requested action in time"}, None

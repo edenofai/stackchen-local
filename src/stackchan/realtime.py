@@ -10,25 +10,26 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
 from .audio import RATE
 from .search import web_search
+from .settings import settings
 from .tools import Toolbox
 
 
-MODEL = "gpt-realtime-2.1"
+REALTIME = settings.realtime
+MODEL = REALTIME.model
 
 
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * 7 // 10))  # silence so server VAD can close a cut-off turn
+PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * REALTIME.push_to_talk_tail_ms // 1000))  # so server VAD closes the turn
 
 
 class Realtime:
     mic_rate = RATE
 
-    def __init__(self, key, model, instructions, api_url="wss://api.openai.com/v1/realtime",
-                 responses_url="https://api.openai.com/v1/responses"):
-        self.key, self.model, self.instructions = key, model, instructions
+    def __init__(self, key, model, prompts, api_url=REALTIME.url, responses_url=REALTIME.web_search.url):
+        self.key, self.model, self.prompts = key, model, prompts
         self.api_url, self.responses_url = api_url, responses_url
 
     async def start(self):
@@ -42,8 +43,9 @@ class Realtime:
             async with client.ws_connect(self.api_url, params={"model": self.model},
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
                 logging.info("Device connected to %s", self.model)
-                search = partial(web_search, client, self.responses_url, self.key)
-                await Conversation(device, api, Toolbox(device, search)).run(self.instructions)
+                self.prompts.reload()  # prompts edited since the last conversation apply from this one
+                search = partial(web_search, client, self.responses_url, self.key, self.prompts)
+                await Conversation(device, api, Toolbox(device, self.prompts, search)).run()
 
 
 class Conversation:
@@ -53,15 +55,15 @@ class Conversation:
         self.cancelled_id = None
         self.item_id = None
 
-    async def configure(self, instructions):
+    async def configure(self):
         pcm = {"type": "audio/pcm", "rate": RATE}
         await self.api.send_json({"type": "session.update", "session": {
             "type": "realtime", "output_modalities": ["audio"],
-            "instructions": self.toolbox.instructions(instructions),
+            "instructions": self.toolbox.instructions(),
             "tools": self.tools(),
             "audio": {"input": {"format": pcm, "turn_detection": {
-                "type": "server_vad", "silence_duration_ms": 550, "interrupt_response": False}},
-                "output": {"format": pcm, "voice": "marin"}},
+                "type": "server_vad", "silence_duration_ms": REALTIME.vad_silence_ms, "interrupt_response": False}},
+                "output": {"format": pcm, "voice": REALTIME.voice}},
         }})
 
     def tools(self):
@@ -147,8 +149,8 @@ class Conversation:
                 if error.get("code") != "response_cancel_not_active":
                     raise RuntimeError(f"Realtime API: {error.get('message')}")
 
-    async def run(self, instructions):
-        await self.configure(instructions)
+    async def run(self):
+        await self.configure()
         readers = [asyncio.create_task(self.read_device()), asyncio.create_task(self.read_api())]
         tasks = [*readers, asyncio.create_task(self.enable_device_tools())]
         try:

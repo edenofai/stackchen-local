@@ -10,8 +10,8 @@ from yarl import URL
 from .device import Device
 
 
-def make_app(token, backend):
-    """backend provides mic_rate, async start(), async stop() and async session(device)."""
+def make_app(token, backend, admin=None):
+    """backend provides mic_rate, async start(), async stop() and async session(device). admin adds /admin."""
     cameras = {}
 
     async def bootstrap(request):
@@ -88,4 +88,6 @@ def make_app(token, backend):
         app.router.add_route(method, "/xiaozhi/ota/{token}", bootstrap)
     app.router.add_get("/xiaozhi/ws", connect)
     app.router.add_post("/xiaozhi/vision/{session}", upload_photo)
+    if admin:
+        admin.register(app, token)
     return app

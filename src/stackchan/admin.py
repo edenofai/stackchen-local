@@ -1,0 +1,120 @@
+"""The /admin page: edit prompts and settings in a browser. Its API takes the robot's token as a bearer token."""
+
+import hmac
+import json
+import os
+from pathlib import Path
+
+from aiohttp import web
+
+from .prompts import REGISTRY
+from .settings import Conflict, Invalid, SettingsFile, schema, settings
+from .tools import Toolbox, system_prompt
+
+
+WEB = Path(__file__).with_name("web")
+# The README's banner, served from the project folder; the page hides it when it is missing.
+BANNER = Path(__file__).resolve().parents[2] / "docs" / "banners" / "pocket-kaiju-hero.webp"
+FILES = {"style.css": (WEB / "style.css", "text/css"), "app.js": (WEB / "app.js", "text/javascript"),
+         "banner.webp": (BANNER, "image/webp")}
+
+
+class Admin:
+    def __init__(self, prompts, settings_file=None):
+        self.prompts = prompts
+        self.settings_file = settings_file or SettingsFile()
+
+    def register(self, app, token):
+        expected = f"Bearer {token}".encode()
+
+        def authorize(handler):
+            async def checked(request):
+                if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected):
+                    raise web.HTTPUnauthorized(text=json.dumps({"error": "Wrong or missing token"}),
+                                               content_type="application/json")
+                return await handler(request)
+            return checked
+
+        app.router.add_get("/admin", self.page)
+        app.router.add_get("/admin/", self.page)
+        for name in FILES:
+            app.router.add_get(f"/admin/{name}", self.asset)
+        app.router.add_get("/admin/api/prompts", authorize(self.list_prompts))
+        app.router.add_put("/admin/api/prompts/{name:.+}", authorize(self.save_prompt))
+        app.router.add_get("/admin/api/preview", authorize(self.preview))
+        app.router.add_get("/admin/api/settings", authorize(self.read_settings))
+        app.router.add_put("/admin/api/settings", authorize(self.save_settings))
+
+    async def page(self, request):
+        return web.FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+
+    async def asset(self, request):
+        file, kind = FILES[request.path.rsplit("/", 1)[-1]]
+        if not file.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(file, headers={"Content-Type": kind, "Cache-Control": "no-cache"})
+
+    async def list_prompts(self, request):
+        return web.json_response({"prompts": self.prompts.catalog()})
+
+    async def save_prompt(self, request):
+        name = request.match_info["name"]
+        if name not in REGISTRY:
+            raise web.HTTPNotFound(text=json.dumps({"error": f"No prompt named {name}"}),
+                                   content_type="application/json")
+        body = await json_body(request)
+        if not isinstance(body.get("text"), str):
+            return problem(400, "Send the prompt as {\"text\": ...}")
+        return saved(lambda if_match: self.prompts.save(name, body["text"], if_match), request)
+
+    async def preview(self, request):
+        """The system prompt and tools a backend sends, from the saved prompts. Head and camera are assumed."""
+        backend = request.query.get("backend", "local")
+        if backend not in ("local", "realtime"):
+            return problem(400, "backend must be local or realtime")
+        has_search = backend == "realtime" or bool(os.environ.get("TAVILY_API_KEY"))
+        search = request.query.get("search", "1" if has_search else "0") == "1"
+        self.prompts.reload()
+        return web.json_response({
+            "backend": backend, "search": search, "search_available": has_search,
+            "system": system_prompt(self.prompts, search, spoken=backend == "local"),
+            "tools": Toolbox.tool_specs(self.prompts, search, head=True, camera=True),
+        })
+
+    async def read_settings(self, request):
+        data, tag = self.settings_file.read()
+        running = settings.model_dump(mode="json")
+        return web.json_response({"data": data, "schema": schema(), "restart_needed": data != running},
+                                 headers={"ETag": tag})
+
+    async def save_settings(self, request):
+        body = await json_body(request)
+        if not isinstance(body.get("data"), dict):
+            return problem(400, "Send the settings as {\"data\": {...}}")
+        return saved(lambda if_match: self.settings_file.save(body["data"], if_match), request)
+
+
+async def json_body(request):
+    try:
+        body = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text=json.dumps({"error": "Send JSON"}), content_type="application/json") from None
+    return body if isinstance(body, dict) else {}
+
+
+def problem(status, error, **fields):
+    return web.json_response({"error": error, **fields}, status=status)
+
+
+def saved(save, request):
+    """Run save(if_match) under HTTP's optimistic concurrency: 428 without If-Match, 412 if the file moved on."""
+    if_match = request.headers.get("If-Match")
+    if not if_match:
+        return problem(428, "Send If-Match with the ETag you last read")
+    try:
+        tag = save(if_match)
+    except Invalid as exc:
+        return problem(400, "Not saved: fix the highlighted fields", errors=exc.errors)
+    except Conflict:
+        return problem(412, "The file changed since you opened it")
+    return web.json_response({"etag": tag}, headers={"ETag": tag})

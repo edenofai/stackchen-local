@@ -16,12 +16,13 @@ import opuslib_next as opus
 from stackchan import agent, tools
 from stackchan.audio import FRAME_BYTES
 from stackchan.camera import CAMERA
-from stackchan.local import SPOKEN, Local
+from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
 from stackchan.speech import kokoro_language
 from stackchan.tools import HEAD
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
+from support import make_prompts
 
 
 class FakeSpeech:
@@ -85,7 +86,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(mock_server.close)
         self.speech = FakeSpeech()
         self.lmstudio = str(mock_server.make_url("")).rstrip("/")
-        backend = Local(self.speech, "Test prompt", "test-model", self.lmstudio, self.memory)
+        self.prompts = make_prompts(self)
+        backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
         self.client = TestClient(TestServer(make_app("robot-secret", backend)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -155,7 +157,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["reasoning_effort"], "none")
             self.assertEqual([t["function"]["name"] for t in first["tools"]], ["show_emotion", "end_conversation", "look"])
             system = first["messages"][0]["content"]
-            self.assertTrue(all(part in system for part in ("Test prompt", SPOKEN)))
+            self.assertTrue(system.startswith("Test prompt\n\n"))
+            self.assertTrue(system.endswith(self.prompts["system/spoken"]))
             results = [(m["role"], json.loads(m["content"])) for m in second["messages"][-2:]]
             self.assertEqual(results, [("tool", {"sent": "happy"}), ("tool", {"moved": True})])
             await device.close()
@@ -186,7 +189,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             device, _ = await self.connect([])
             await device.close()
             await self.client.close()  # the old bridge exits
-            restarted = Local(self.speech, "Test prompt", "test-model", self.lmstudio, self.memory)
+            restarted = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
             await restarted.start()
             self.addAsyncCleanup(restarted.stop)
             self.assertEqual(await restarted.wake("robot-1"), "robot-1#1")
@@ -219,7 +222,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await self.say(device, "Look right. What do you see?")
             self.assertEqual((await device.receive_json())["type"], "stt")
             self.assertEqual((await device.receive_json())["state"], "start")
-            with mock.patch.object(tools, "HEAD_SETTLE", 0):
+            with mock.patch.object(tools.Toolbox, "HEAD_SETTLE", 0):
                 look = (await device.receive_json())["payload"]
                 await device.send_json({"type": "mcp", "payload": {"id": look["id"], "result": {"moved": True}}})
                 self.assertEqual((await device.receive_json())["payload"]["params"]["name"], CAMERA)  # never answered
@@ -258,7 +261,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                                 call("take_photo", {}, index=1), finish="tool_calls"),
                             sse({"content": "A tiny test photo."})]
             await self.say(device, "Look left. What am I holding?")
-            with mock.patch.object(tools, "HEAD_SETTLE", 0.3):
+            with mock.patch.object(tools.Toolbox, "HEAD_SETTLE", 0.3):
                 await self.reply(device, robot)
             # Tool calls from one message run in order, and the photo waits for the head to stop.
             self.assertEqual([rpc["name"] for rpc in self.rpcs], [HEAD, CAMERA])
@@ -284,7 +287,29 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 # Only a closed session lets the robot go idle and, later, sleep.
                 self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
             self.assertEqual(self.speech.spoken, [("Good night!", "english")])
-            self.assertIn(tools.GOODBYE_INSTRUCTIONS, self.requests[0]["messages"][0]["content"])
+            self.assertIn(self.prompts["system/goodbye"], self.requests[0]["messages"][0]["content"])
+            self.assertEqual(json.loads(self.requests[1]["messages"][-1]["content"])["message"],
+                             self.prompts["tools/end_conversation-result"])
+
+    async def test_prompt_edits_apply_from_the_next_conversation(self):
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            self.replies = [sse({"content": "Hi."})]
+            await self.say(device, "Hello.")
+            await self.reply(device)
+            await device.close()
+            # Edited by hand, as on the admin page: the next connection reads the new text.
+            self.prompts.file("personality").write_text("You are a pirate robot.\n", encoding="utf-8")
+            self.prompts.file("tools/show_emotion").write_text("Make a face.\n", encoding="utf-8")
+            device, _ = await self.connect([])
+            self.replies = [sse({"content": "Arr."})]
+            await self.say(device, "Hello again.")
+            await self.reply(device)
+            first, second = self.requests
+            self.assertTrue(first["messages"][0]["content"].startswith("Test prompt"))
+            self.assertTrue(second["messages"][0]["content"].startswith("You are a pirate robot.\n\n"))
+            self.assertEqual(second["tools"][0]["function"]["description"], "Make a face.")
+            await device.close()
 
     async def test_quiet_session_ends(self):
         async with asyncio.timeout(10):
@@ -324,21 +349,22 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 class TavilyTest(unittest.IsolatedAsyncioTestCase):
     async def test_search_is_trimmed_and_fails_softly(self):
         from langchain_tavily import TavilySearch
+        prompts = make_prompts(self)
         with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}):
             found = {"answer": "Rain.", "results": [{"title": f"T{n}", "url": f"https://e.org/{n}",
                                                      "content": "x" * 900, "score": 0.9} for n in range(5)]}
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value=found)) as invoke:
-                result = await agent.tavily_search()("weather in Shanghai today")
+                result = await agent.tavily_search(prompts)("weather in Shanghai today")
             invoke.assert_awaited_once_with({"query": "weather in Shanghai today"})
-            self.assertEqual(result, {"answer": "Rain.", "note": agent.BRIEF, "sources": [  # no excerpts to read aloud
-                {"title": f"T{n}", "url": f"https://e.org/{n}"} for n in range(3)]})
+            self.assertEqual(result, {"answer": "Rain.", "note": prompts["local/search-note"], "sources": [
+                {"title": f"T{n}", "url": f"https://e.org/{n}"} for n in range(3)]})  # no excerpts to read aloud
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(return_value={**found, "answer": None})):
-                result = await agent.tavily_search()("weather in Shanghai today")
+                result = await agent.tavily_search(prompts)("weather in Shanghai today")
             self.assertEqual([len(s["content"]) for s in result["sources"]], [300, 300, 300])
             with mock.patch.object(TavilySearch, "ainvoke", mock.AsyncMock(side_effect=RuntimeError("quota"))):
-                self.assertIn("error", await agent.tavily_search()("anything"))
+                self.assertIn("error", await agent.tavily_search(prompts)("anything"))
         with mock.patch.dict(os.environ, clear=True):
-            self.assertIsNone(agent.tavily_search())
+            self.assertIsNone(agent.tavily_search(prompts))
 
 
 class PartsTest(unittest.TestCase):

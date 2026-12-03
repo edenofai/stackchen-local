@@ -22,6 +22,9 @@ class Capture:
 
 
 class Camera:
+    CAPTURE_TIMEOUT = 35  # seconds for the robot to take and upload one photo
+    UPLOAD_TIMEOUT = 25  # seconds for the upload itself
+
     def __init__(self, url):
         self.capability = {"url": url, "token": secrets.token_urlsafe(32)}
         self.pending = None
@@ -32,7 +35,7 @@ class Camera:
         try:
             logging.info("Requesting one photo from the device camera")
             result = await rpc("tools/call", {"name": CAMERA, "arguments": {"question": capture.id}},
-                               timeout=35)
+                               timeout=self.CAPTURE_TIMEOUT)
             if result.get("isError") or capture.jpeg is None or self.pending is not capture:
                 logging.warning("The camera call finished without an available photo")
                 raise ValueError("The robot did not deliver a camera image.")
@@ -65,7 +68,7 @@ class Camera:
             raise web.HTTPUnsupportedMediaType()
 
         logging.info("Device opened the camera upload")
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(self.UPLOAD_TIMEOUT):
             reader = await request.multipart()
             parts = {}
             async for part in reader:

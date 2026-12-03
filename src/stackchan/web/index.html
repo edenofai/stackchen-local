@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>StackChan · Prompts and settings</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c2410c'/%3E%3Ccircle cx='11.5' cy='14' r='2.2' fill='%23fff4e0'/%3E%3Ccircle cx='20.5' cy='14' r='2.2' fill='%23fff4e0'/%3E%3Cpath d='M12.5 19.5q3.5 2.6 7 0' stroke='%23fff4e0' stroke-width='2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/admin/style.css">
+<script src="/admin/app.js" defer></script>
+</head>
+<body data-view="loading">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/admin">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30">
+          <rect width="32" height="32" rx="8" fill="currentColor"/>
+          <circle cx="11.5" cy="14" r="2.2" fill="#fff4e0"/><circle cx="20.5" cy="14" r="2.2" fill="#fff4e0"/>
+          <path d="M12.5 19.5q3.5 2.6 7 0" stroke="#fff4e0" stroke-width="2" fill="none" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="brand-name">StackChan</span>
+      <span class="brand-tag">Console</span>
+    </a>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button type="button" role="tab" data-tab="prompts">Prompts</button>
+      <button type="button" role="tab" data-tab="settings">Settings</button>
+    </nav>
+    <div class="topbar-end">
+      <span class="status"><span class="status-dot" aria-hidden="true"></span>Connected to the bridge</span>
+      <button type="button" class="topbar-link" id="forget">Forget token</button>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <figure class="hero">
+    <img src="/admin/banner.webp" width="1800" height="600" decoding="async"
+         alt="StackChan, The Local Agent Saga. A smiling robot towers over a keycap city at sunset."
+         onerror="this.closest('.hero').hidden = true">
+  </figure>
+  <main id="app"><div class="loading">Loading…</div></main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
