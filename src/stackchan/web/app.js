@@ -197,6 +197,9 @@ for (const button of tabs.querySelectorAll("button")) {
   button.addEventListener("click", () => { state.tab = button.dataset.tab; render(); });
 }
 
+// Work that finishes after the user moved on draws only into the tab that is still on screen.
+const showing = (tab) => state.tab === tab && document.body.dataset.view === "app";
+
 function render() {
   if (document.body.dataset.view !== "app") return;
   for (const button of tabs.querySelectorAll("button")) {
@@ -378,9 +381,8 @@ function showHome(data) {
 async function pollHome() {
   const home = state.home;
   clearTimeout(home.timer);
-  const onHome = () => state.tab === "home" && document.body.dataset.view === "app";
   // A hidden browser tab isn't polled; showing it again polls at once.
-  if (home.busy || !onHome() || document.visibilityState !== "visible") return;
+  if (home.busy || !showing("home") || document.visibilityState !== "visible") return;
   home.busy = true;
   let wait = POLL;
   try {
@@ -393,7 +395,7 @@ async function pollHome() {
   } finally {
     home.busy = false;
   }
-  if (onHome()) home.timer = setTimeout(pollHome, wait);
+  if (showing("home")) home.timer = setTimeout(pollHome, wait);
 }
 
 document.addEventListener("visibilitychange", pollHome);
@@ -424,6 +426,7 @@ function renderPrompts() {
 }
 
 function refreshSide() {
+  if (!showing("prompts")) return;
   for (const button of app.querySelectorAll(".item")) {
     const active = button.dataset.key === state.selected;
     button.classList.toggle("active", active);
@@ -439,6 +442,7 @@ function select(name) {
 }
 
 function renderPane() {
+  if (!showing("prompts")) return;
   refreshSide();
   if (state.selected === PREVIEW) renderPreview();
   else renderEditor(findPrompt(state.selected));
@@ -499,7 +503,7 @@ async function savePrompt(name, { overwrite = false } = {}) {
       prompt.text = text.replace(/\r\n/g, "\n").trim();
       prompt.etag = result.data.etag;
       delete state.drafts[name];
-      if (state.selected === name) {
+      if (state.selected === name && showing("prompts")) {
         renderPane();  // the bar keeps this until the next edit
         document.getElementById("prompt-state").textContent = "Saved · StackChan uses it from the next conversation";
       } else refreshSide();
@@ -589,6 +593,7 @@ const SETTINGS_INTRO = "settings.json, read when the bridge starts, so restart i
   + "stay in .env.";
 
 function renderSettings() {
+  if (!showing("settings")) return;
   fields.clear();
   if (!state.settings) {
     put(app, pageHead("Settings", SETTINGS_INTRO),
@@ -782,7 +787,7 @@ async function saveSettings({ overwrite = false } = {}) {
         subtle("Load the file", reloadSettings),
         subtle("Overwrite it with mine", () => saveSettings({ overwrite: true })),
       ] }));
-      document.getElementById("settings-banner").scrollIntoView({ block: "center" });
+      document.getElementById("settings-banner")?.scrollIntoView({ block: "center" });
     } else {
       toast(result.data.error || `Not saved (HTTP ${result.status}).`);
     }
