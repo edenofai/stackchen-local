@@ -241,15 +241,18 @@ function facts(rows) {
       h("td", {}, String(row.value), row.note ? h("span", { class: "note" }, row.note) : null)))));
 }
 
-function robotCard(robot) {
+// answered: when the bridge isn't answering, the bridge time of its last answer, the last time the robot was known connected.
+function robotCard(robot, answered) {
   const known = (value) => value !== null && value !== undefined;
+  const live = robot.connected && !answered;
+  const seen = robot.connected ? answered : robot.seen;
   const foot = robot.checked
-    ? `Read from StackChan at ${clock(robot.checked)}${robot.connected ? ", and again every minute while connected" : ""}.`
+    ? `Read from StackChan at ${clock(robot.checked)}${live ? ", and again every minute while connected" : ""}.`
     : robot.reports === false ? "This firmware doesn't report battery or Wi-Fi."
-    : robot.connected ? "Reading from StackChan…" : null;
-  return block("StackChan", robot.connected ? pill("ok", "Connected") : pill("", "Not connected"),
+    : live ? "Reading from StackChan…" : null;
+  return block("StackChan", live ? pill("ok", "Connected") : pill("", robot.connected ? "Unknown" : "Not connected"),
     facts([
-      { label: "Last seen", value: robot.connected ? "Now" : `${duration(bridgeNow() - robot.seen)} ago, at ${clock(robot.seen)}` },
+      { label: "Last seen", value: live ? null : `${duration(bridgeNow() - seen)} ago, at ${clock(seen)}` },
       { label: "Device ID", value: robot.id },
       { label: "Firmware", value: robot.firmware && [robot.firmware, robot.board].filter(Boolean).join(" · ") },
       { label: "IP address", value: robot.ip },
@@ -299,7 +302,7 @@ function showBlocks() {
   status.classList.toggle("down", down);
   document.getElementById("bridge-status").textContent = down ? "Bridge not answering" : "Connected to the bridge";
   if (!data) return;
-  swap(document.getElementById("robots"), data.robots.length ? data.robots.map(robotCard)
+  swap(document.getElementById("robots"), data.robots.length ? data.robots.map((robot) => robotCard(robot, down && data.now))
     : block("StackChan", pill("", "Not connected"), h("p", { class: "block-empty" },
         "StackChan hasn't connected since the bridge started. Tap it or say its wake word, and its details "
         + "show up here.")));
