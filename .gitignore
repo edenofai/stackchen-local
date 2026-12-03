@@ -1,5 +1,18 @@
+# Python environment and bytecode
 .venv/
 __pycache__/
+*.py[co]
+
+# Local credentials and device backups
 .env
+.env.*
+!.env.example
+.device-backup/
+/.device-backups/
+
+# Downloaded speech models and conversation history
 models/
 memory.sqlite*
+
+# macOS
+.DS_Store
