@@ -75,6 +75,8 @@ In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect w
 
 The bridge serves a console for prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
 
+![The StackChan console’s Prompts tab. The sidebar lists every prompt by group, and the editor shows prompts/personality.md with Revert and Save buttons.](docs/screenshots/console-prompts.webp)
+
 - **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode.
 - **Settings** edits `settings.json`: models, voices, the server address, and file locations. Robot timings and head limits stay in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
