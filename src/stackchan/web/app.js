@@ -245,7 +245,7 @@ function facts(rows) {
       h("td", {}, String(row.value), row.note ? h("span", { class: "note" }, row.note) : null)))));
 }
 
-// answered: when the bridge isn't answering, the bridge time of its last answer, the last time the robot was known connected.
+// answered: while the bridge isn't answering, the bridge time of its last answer, when a connected robot was last confirmed.
 function robotCard(robot, answered) {
   const known = (value) => value !== null && value !== undefined;
   const live = robot.connected && !answered;
@@ -292,9 +292,9 @@ function renderHome() {
       h("div", { class: "home-robots", id: "robots" }, block("StackChan", null, h("p", { class: "block-empty" }, "Loading…"))),
       h("div", { id: "bridge" }, block("Bridge", null, h("p", { class: "block-empty" }, "Loading…"))),
       h("section", { class: "card block log-card" },
-        h("div", { class: "block-head" }, h("div", {}, h("h2", {}, "Bridge log"),
-          h("p", { class: "block-sub" }, `What the bridge prints in its terminal, the last ${KEEP} lines.`)), filter),
-        h("div", { class: "log", id: "log", role: "log", tabindex: "0", "aria-label": "Bridge log" }))));
+        h("div", { class: "block-head" }, h("h2", {}, "Bridge log"), filter),
+        h("div", { class: "log", id: "log", role: "log", tabindex: "0", "aria-label": "Bridge log" }),
+        h("p", { class: "block-foot" }, `Bridge log maximum: ${KEEP} lines.`))));
   showBlocks();
   fillLog();
   pollHome();
@@ -661,10 +661,8 @@ function subsection(path, node) {
 }
 
 function numberInput(id, path, node, value) {
-  const integer = node.type === "integer";
   return h("input", {
-    id, type: "number", step: integer ? "1" : "any", inputmode: integer ? "numeric" : "decimal",
-    min: node.minimum ?? node.exclusiveMinimum, max: node.maximum ?? node.exclusiveMaximum,
+    id, type: "number", step: "1", inputmode: "numeric", min: node.minimum, max: node.maximum,
     value: value === null || value === undefined ? "" : String(value),
     oninput: (event) => setValue(path, event.target.value === "" ? null : Number(event.target.value)),
   });
@@ -694,10 +692,8 @@ function field(path, node, value) {
   if (options) {
     control = h("select", { id, onchange: (event) => setValue(path, event.target.value) },
       options.map((option) => h("option", { value: option.value, selected: option.value === value }, option.label)));
-  } else if (node.type === "integer" || node.type === "number") {
+  } else if (node.type === "integer") {
     control = numberInput(id, path, node, value);
-  } else if (node.type === "boolean") {
-    control = h("input", { id, type: "checkbox", checked: value, onchange: (event) => setValue(path, event.target.checked) });
   } else {
     control = h("input", { id, type: "text", value: value ?? "", spellcheck: "false", autocomplete: "off",
                            oninput: (event) => setValue(path, event.target.value) });

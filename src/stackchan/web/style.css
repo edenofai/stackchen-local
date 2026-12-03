@@ -220,7 +220,6 @@ code { font-family: var(--mono); font-size: 0.88em; }
 .block-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
 .block-head h2 { margin: 0; font-size: 17px; line-height: 1.35; }
 .block-head .check { flex: none; color: var(--muted); font-size: 13.5px; }
-.block-sub { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
 .block-empty { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
 .block-foot { margin: 12px 0 0; color: var(--faint); font-size: 13px; }
 
@@ -238,8 +237,9 @@ code { font-family: var(--mono); font-size: 0.88em; }
 .facts .note { display: block; margin-top: 1px; color: var(--muted); font-size: 13px; }
 .facts tr.problem td, .facts tr.problem .note { color: var(--warn); }
 
-.log-card { grid-column: 1 / -1; }
+.log-card { grid-column: 1 / -1; padding-bottom: 12px; }
 .log-card .block-head { margin-bottom: 14px; }
+.log-card .block-foot { margin: 6px 2px 0 0; font-size: 10px; line-height: 1.4; text-align: right; }
 .log {
   height: min(62vh, 640px);
   overflow: auto;
