@@ -69,8 +69,9 @@ function counts(text) {
   return `${plural((text.trim().match(/\S+/g) || []).length, "word")} · ${plural(text.length, "character")}`;
 }
 
-function pageHead(title, text, aside) {
-  return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, title), h("p", {}, text)), aside || null);
+function pageHead(title, text, aside, className) {
+  return h("div", { class: `page-head ${className || ""}`.trim() },
+    h("div", {}, h("h1", {}, title), h("p", {}, text)), aside || null);
 }
 
 // ---------- API ----------
@@ -126,12 +127,11 @@ function showGate(message) {
     h("img", { src: "/admin/banner.webp", width: "1800", height: "600", alt: BANNER_ALT }),
     h("div", { class: "gate-body" },
       h("h1", {}, "Tune StackChan"),
-      h("p", {}, "Edit what StackChan is told and how the bridge behaves. Enter the bridge's token to continue."),
-      h("label", { for: "token" }, "STACKCHAN_TOKEN"),
+      h("p", {}, "Enter the bridge's token to log into the console."),
       h("div", { class: "input-row" }, input, h("button", { class: "btn primary", type: "submit" }, "Open console")),
       message ? h("p", { class: "error", role: "alert" }, message) : null,
       h("p", { class: "gate-foot" }, "It's in .env next to settings.json. This browser remembers it until you "
-        + "choose Forget token."))));
+        + "log out."))));
   input.focus();
 }
 
@@ -225,7 +225,7 @@ function renderPrompts() {
     h("ul", {}, item(PREVIEW, "What the model sees")));
   put(app,
     pageHead("Prompts", "Everything the models are told, one Markdown file each in prompts/. Saved edits apply "
-      + "from the next conversation."),
+      + "from the next conversation.", null, "wide"),
     h("div", { class: "split" }, side, h("section", { class: "card pane", id: "pane", "aria-live": "polite" })));
   renderPane();
 }

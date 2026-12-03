@@ -137,28 +137,14 @@ code { font-family: var(--mono); font-size: 0.88em; }
 }
 .topbar-link:hover { background: rgb(255 255 255 / 0.08); color: #fff; }
 
-/* ---------- page shell and hero ---------- */
+/* ---------- page shell ---------- */
 
 .shell { max-width: var(--shell); margin: 0 auto; padding: 24px 32px 0; }
-.hero {
-  margin: 0 0 28px;
-  overflow: hidden;
-  border-radius: 18px;
-  background: var(--bg);
-}
-body:has(.tabs [data-tab="settings"][aria-selected="true"]) .hero { display: none; }
-.hero img {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 280px;
-  aspect-ratio: 3 / 1;
-  object-fit: contain;
-}
 
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
 .page-head h1 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -0.025em; }
 .page-head p { margin: 6px 0 0; color: var(--muted); max-width: 72ch; }
+.page-head.wide p { max-width: none; }
 .loading { padding: 80px 0; text-align: center; color: var(--muted); }
 
 /* ---------- cards, buttons, badges ---------- */
@@ -433,7 +419,6 @@ pre.preview {
 body[data-view="gate"] { min-height: 100vh; }
 body[data-view="gate"] .tabs,
 body[data-view="gate"] .topbar-end,
-body[data-view="gate"] .hero,
 body[data-view="loading"] .tabs,
 body[data-view="loading"] .topbar-end { display: none; }
 body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
@@ -465,7 +450,7 @@ body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
 .gate input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 4px var(--focus-ring); }
 .gate .btn { height: 42px; padding: 0 20px; }
 .gate .error { margin-top: 12px; }
-.gate-foot { margin: 18px 0 0; color: var(--faint); font-size: 13px; }
+.gate .gate-foot { margin: 5px 0 0; color: var(--faint); font-size: 13px; }
 
 /* ---------- toast ---------- */
 
@@ -505,7 +490,6 @@ body[data-view="gate"] .topbar { background: transparent; box-shadow: none; }
   .brand-tag { display: none; }
   .tabs button { padding: 0 10px; }
   .shell { padding: 16px 16px 0; }
-  .hero { margin-bottom: 20px; border-radius: 14px; }
   .split { grid-template-columns: 1fr; }
   .side { position: static; max-height: 260px; }
   .pane { padding: 20px; }
