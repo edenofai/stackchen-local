@@ -294,6 +294,36 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(self.requests[1]["messages"][-1]["content"])["message"],
                              "Say a short goodbye now. You stop listening after it.")
 
+    async def test_lookup_face(self):
+        async with asyncio.timeout(10):
+            async def search(query):
+                await asyncio.sleep(0.3)  # long enough for the words said before it to start playing
+                return {"answer": "Rain.", "sources": [{"title": "Example", "url": "https://example.org"}]}
+
+            self.backend.search = search
+            device, _ = await self.connect([])
+            lookup = call("search_web", {"query": "Shanghai weather today"})
+            self.replies = [sse({"role": "assistant", "content": "Let me look that up."}, lookup, finish="tool_calls"),
+                            sse({"content": "Rain today, says Example."})]
+            await self.say(device, "Will it rain?")
+            events, _ = await self.reply(device)
+            self.assertIn(tools.SEARCH_INSTRUCTIONS, self.requests[0]["messages"][0]["content"])
+            # The face turns doubtful as the lookup starts, while the words said before it play...
+            self.assertEqual(sorted(events[2:4]), [("llm", "doubtful"), ("tts", "sentence_start")])
+            # ...and the answer's first words clear it.
+            self.assertEqual(events[4:], [("llm", "neutral"), ("tts", "sentence_start"), ("tts", "stop")])
+            self.assertEqual(self.speech.spoken[-1], ("Rain today, says Example.", "english"))
+
+            # A face the model picks after the lookup stays up.
+            self.replies = [sse({"role": "assistant"}, lookup, finish="tool_calls"),
+                            sse({"role": "assistant"}, call("show_emotion", {"emotion": "sad"}), finish="tool_calls"),
+                            sse({"content": "Rain all week."})]
+            await self.say(device, "And tomorrow?")
+            events, _ = await self.reply(device)
+            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "sad"), ("tts", "sentence_start"),
+                                          ("tts", "stop")])
+            await device.close()
+
     async def test_prompt_edits_apply_from_the_next_conversation(self):
         async with asyncio.timeout(10):
             device, _ = await self.connect([])

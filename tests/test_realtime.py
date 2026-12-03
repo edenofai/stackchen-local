@@ -140,12 +140,16 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["answer"], "Rain expected.")
                     self.assertEqual(result["sources"][0]["title"], "Example forecast")
             self.assertEqual((await self.events.get())["type"], "response.create")
+            # Each lookup puts up a doubtful face, and the answer's first audio clears it.
+            self.assertEqual([(await device.receive_json())["emotion"] for _ in range(2)], ["doubtful"] * 2)
 
             await api.send_json({"type": "response.created", "response": {"id": "r2"}})
             audio = b"\x20\x00" * (SAMPLES + 100)
             await api.send_json({"type": "response.output_audio.delta", "response_id": "r2",
                                  "delta": base64.b64encode(audio).decode(), "item_id": "i2"})
             await api.send_json({"type": "response.output_audio.done", "response_id": "r2", "item_id": "i2"})
+            await api.send_json({"type": "response.done", "response": {"id": "r2", "status": "completed", "output": []}})
+            self.assertEqual((await device.receive_json())["emotion"], "neutral")
             self.assertEqual((await device.receive_json())["state"], "start")
             decoder = opus.Decoder(RATE, 1)
             for _ in range(2):
@@ -153,6 +157,44 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(struct.unpack("!BBH", packet[:4]), (0, 0, len(packet) - 4))
                 self.assertEqual(len(decoder.decode(packet[4:], SAMPLES)), FRAME_BYTES)
             self.assertEqual((await device.receive_json())["state"], "stop")
+            await device.close()
+
+    async def test_calls_run_while_speaking(self):
+        async with asyncio.timeout(8):
+            device = await self.client.ws_connect("/xiaozhi/ws", headers={"Authorization": "Bearer robot-secret"})
+            await device.send_json({"type": "hello", "transport": "websocket", "version": 3,
+                                    "audio_params": {"format": "opus"}})
+            await device.receive_json()
+            api = await self.connected.get()
+            await self.events.get()
+
+            async def reply(response_id, frames, output=()):
+                await api.send_json({"type": "response.created", "response": {"id": response_id}})
+                item = {"response_id": response_id, "item_id": f"{response_id}-audio"}
+                await api.send_json({"type": "response.output_audio.delta", **item,
+                                     "delta": base64.b64encode(bytes(FRAME_BYTES * frames)).decode()})
+                await api.send_json({"type": "response.output_audio.done", **item})
+                await api.send_json({"type": "response.done", "response": {
+                    "id": response_id, "status": "completed", "output": list(output)}})
+
+            # StackChan says a line, then looks something up.
+            await reply("r1", 12, [{"type": "function_call", "call_id": "c1", "name": "search_web",
+                                    "arguments": json.dumps({"query": "weather forecast for Shanghai today"})}])
+            self.assertEqual(json.loads((await self.events.get())["item"]["output"])["answer"], "Rain expected.")
+            self.assertEqual((await self.events.get())["type"], "response.create")
+            await reply("r2", 2)
+            heard = []
+            while heard[-1:] != [("tts", "stop")]:
+                message = await device.receive()
+                event = message.json() if message.type == WSMsgType.TEXT else {"type": "audio"}
+                heard.append((event["type"], event.get("state") or event.get("emotion")))
+            frames = [i for i, (kind, _) in enumerate(heard) if kind == "audio"]
+            self.assertEqual(len(frames), 14)
+            # The face turns doubtful as the call arrives, while the line before it is still playing...
+            self.assertLess(heard.index(("llm", "doubtful")), frames[11])
+            # ...and StackChan keeps speaking through the lookup into the answer, whose first audio clears it.
+            self.assertTrue(frames[11] < heard.index(("llm", "neutral")) < frames[12])
+            self.assertEqual([entry for entry in heard if entry[0] == "tts"], [("tts", "start"), ("tts", "stop")])
             await device.close()
 
     def test_audio_framing(self):

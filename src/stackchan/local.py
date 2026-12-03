@@ -172,13 +172,15 @@ class Conversation:
                     if first:
                         logging.info("First audio %.2fs after speech ended", time.perf_counter() - heard_at)
                         first = False
+                    await self.toolbox.speaking()
                     await self.device.send("tts", state="sentence_start", text=sentence)
                     await self.device.play(pcm)
                 await writer
             finally:  # wait for LangGraph to save what finished, so an abort can close the rest
                 writer.cancel()
                 await asyncio.gather(writer, return_exceptions=True)
-            await self.device.play(b"", final=True)
+            await self.device.play(b"", flush=True)
+            await self.device.stop()
         except (APIError, ClientError, ConnectionError, TimeoutError) as exc:
             logging.warning("LM Studio request failed: %s", str(exc) or type(exc).__name__)
             await self.device.stop()

@@ -61,7 +61,11 @@ class Conversation:
         self.device, self.api, self.toolbox = device, api, toolbox
         self.response_id = None
         self.cancelled_id = None
-        self.item_id = None
+        # Reply audio, played by its own task so that the API is read, and calls run, while StackChan talks.
+        # Entries are (response_id, item_id, pcm, end), and an item_id of None ends the speech.
+        self.audio = asyncio.Queue()
+        self.item_id = None  # the audio item playing
+        self.item_start = 0  # samples of this speech sent before that item
 
     async def configure(self):
         pcm = {"type": "audio/pcm", "rate": RATE}
@@ -85,12 +89,12 @@ class Conversation:
     async def interrupt(self):
         if not self.response_id or self.cancelled_id == self.response_id:
             return
-        self.cancelled_id = self.response_id
+        self.cancelled_id = self.response_id  # the player skips its audio
         await self.api.send_json({"type": "response.cancel", "response_id": self.response_id})
         if self.item_id:
-            # Each audio item ends with device.stop(), so the device's playback clock starts with this item.
+            heard = max(0, self.device.played_samples() - self.item_start)
             await self.api.send_json({"type": "conversation.item.truncate", "item_id": self.item_id, "content_index": 0,
-                                      "audio_end_ms": self.device.played_samples() * 1000 // RATE})
+                                      "audio_end_ms": heard * 1000 // RATE})
         await self.device.stop()
 
     async def read_device(self):
@@ -102,13 +106,25 @@ class Conversation:
             elif kind == "abort":
                 await self.interrupt()
 
-    async def play(self, event, final=False):
-        if event["response_id"] == self.cancelled_id:
-            return
-        self.item_id = event["item_id"]
-        await self.device.play(base64.b64decode(event.get("delta", "")), final=final)
+    async def play(self):
+        """Play reply audio in order. StackChan keeps speaking through a reply's calls into the reply to them."""
+        while True:
+            response_id, item_id, pcm, end = await self.audio.get()
+            if response_id == self.cancelled_id:
+                continue
+            if item_id is None:
+                await self.device.stop()
+                continue
+            if item_id != self.item_id:  # a new item: the answer to a lookup clears its face
+                await self.toolbox.speaking()
+                self.item_id = item_id
+                self.item_start = self.device.sent_samples if self.device.speaking else 0
+            await self.device.play(pcm, flush=end)
+            if end:
+                self.item_id = None  # all sent, so there is nothing left to truncate
 
     async def call_tools(self, response_id, calls):
+        """Send the results of a response's calls, then ask for the reply to them. Return whether it was asked for."""
         for call in calls:
             result, image = {"error": "Request interrupted"}, None
             if response_id != self.cancelled_id:
@@ -122,8 +138,10 @@ class Conversation:
             await self.api.send_json({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call["call_id"],
                 "output": json.dumps(result, ensure_ascii=False)}})
-        if response_id != self.cancelled_id:
-            await self.api.send_json({"type": "response.create"})
+        if response_id == self.cancelled_id:
+            return False
+        await self.api.send_json({"type": "response.create"})
+        return True
 
     async def read_api(self):
         async for msg in self.api:
@@ -138,20 +156,20 @@ class Conversation:
                 self.toolbox.photo_taken = False
             elif kind == "response.created":
                 self.response_id = event["response"]["id"]
-                self.item_id = None
-            elif kind == "response.output_audio.delta":
-                await self.play(event)
-            elif kind == "response.output_audio.done":
-                await self.play(event, final=True)
+            elif kind in ("response.output_audio.delta", "response.output_audio.done"):
+                self.audio.put_nowait((event["response_id"], event["item_id"],
+                                       base64.b64decode(event.get("delta", "")), kind.endswith(".done")))
             elif kind == "response.done":
                 response = event["response"]
                 if response["status"] == "failed":
                     raise RuntimeError(f"Response failed: {response.get('status_details')}")
                 calls = [item for item in response["output"] if item["type"] == "function_call"]
+                answered = False
                 if calls and response["status"] == "completed" and response["id"] != self.cancelled_id:
-                    await self.call_tools(response["id"], calls)
+                    answered = await self.call_tools(response["id"], calls)
                 self.response_id = None
-                await self.device.stop()
+                if not answered:
+                    self.audio.put_nowait((response["id"], None, b"", False))
             elif kind == "error":
                 error = event["error"]
                 if error.get("code") != "response_cancel_not_active":
@@ -160,7 +178,7 @@ class Conversation:
     async def run(self):
         await self.configure()
         readers = [asyncio.create_task(self.read_device()), asyncio.create_task(self.read_api())]
-        tasks = [*readers, asyncio.create_task(self.enable_device_tools())]
+        tasks = [*readers, asyncio.create_task(self.play()), asyncio.create_task(self.enable_device_tools())]
         try:
             active = set(tasks)
             while active:

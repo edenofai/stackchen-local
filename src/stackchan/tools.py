@@ -14,7 +14,8 @@ MAX_QUERY = 400  # Tavily's query limit, and ample for a spoken question
 SEARCH_INSTRUCTIONS = (
     "Use 'search_web' before answering questions about current or changing public facts, such as news, forecasts, "
     "scores, release versions or prices, and when asked to look something up. Ask for a location if needed. "
-    "For ordinary conversation or stable facts, answer directly. After searching, briefly answer in the user's "
+    "For ordinary conversation or stable facts, answer directly. Before searching, say a few words such as "
+    "\"Let me look that up\", then call it right away. After searching, briefly answer in the user's "
     "language and name the source aloud. If the lookup fails, state the reason. Do not guess or automatically retry."
 )
 CAMERA_INSTRUCTIONS = (
@@ -56,6 +57,13 @@ class Toolbox:
         self.search = search
         self.photo_taken = False
         self.head_still_at = 0.0  # event loop time when the last head turn has settled
+        self.looked_up = False  # a lookup has returned, and its doubtful face waits for the answer to start
+
+    async def speaking(self):
+        """Call before playing reply audio: the answer to a lookup clears its doubtful face."""
+        if self.looked_up:
+            self.looked_up = False
+            await self.device.send("llm", emotion="neutral")
 
     def instructions(self, spoken=False):
         return system_prompt(self.prompts, self.search is not None, spoken)
@@ -88,6 +96,7 @@ class Toolbox:
         try:
             args = json.loads(arguments or "{}")
             if name == "show_emotion" and args.get("emotion") in self.FACES:
+                self.looked_up = False  # the model's choice outlasts the lookup's face
                 await self.device.send("llm", emotion=args["emotion"])
                 return {"sent": args["emotion"]}, None
             if name == "end_conversation":
@@ -98,7 +107,11 @@ class Toolbox:
                 query = args["query"]
                 if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
                     return {"error": "Provide a short, specific search question."}, None
-                return await self.search(query.strip()), None
+                await self.device.send("llm", emotion="doubtful")
+                try:
+                    return await self.search(query.strip()), None
+                finally:  # flagged only now, so words said before the lookup still play with the face up
+                    self.looked_up = True
             if name == "look" and HEAD in self.device.tools:
                 yaw, pitch = args["yaw"], args["pitch"]
                 if (type(yaw) is int and self.YAW[0] <= yaw <= self.YAW[1]

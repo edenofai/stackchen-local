@@ -144,12 +144,13 @@ class Device:
             self._started = asyncio.get_running_loop().time()
             await self.send("tts", state="start")
 
-    async def play(self, pcm, final=False):
-        """Send 24 kHz PCM as Opus frames, paced just ahead of real time. stop() ends it early."""
+    async def play(self, pcm, flush=False):
+        """Send 24 kHz PCM as Opus frames, paced just ahead of real time. flush pads out and sends the last partial
+        frame, as where a reply's audio ends. Speech lasts until stop(), so tool calls can run in its gaps."""
         epoch = self._epoch
         self._pcm.extend(pcm)
         loop = asyncio.get_running_loop()
-        while epoch == self._epoch and (len(self._pcm) >= FRAME_BYTES or (final and self._pcm)):
+        while epoch == self._epoch and (len(self._pcm) >= FRAME_BYTES or (flush and self._pcm)):
             frame = bytes(self._pcm[:FRAME_BYTES]).ljust(FRAME_BYTES, b"\0")
             del self._pcm[:FRAME_BYTES]
             await self.start_speaking()
@@ -166,8 +167,6 @@ class Device:
             queued = self._clock + self.sent_samples / RATE - loop.time()
             if queued > self.LEAD:
                 await asyncio.sleep(queued - self.LEAD)
-        if final and epoch == self._epoch:
-            await self.stop()
 
     def played_samples(self):
         if self._clock is None:
