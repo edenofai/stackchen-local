@@ -77,26 +77,28 @@ class Prompts:
 
     def __init__(self, folder):
         self.folder = Path(folder)
-        self.texts = {}
-        for name in REGISTRY:
-            try:
-                self.texts[name] = self.read(name)
-            except OSError as exc:
-                raise PromptError(f"Cannot read prompt {self.file(name)}: {exc.strerror}") from None
+        self.texts = {name: self.read(name) for name in REGISTRY}
 
     def file(self, name):
         return self.folder / f"{name}.md"
 
     def read(self, name):
-        return self.file(name).read_text(encoding="utf-8").strip()
+        """The file's text, held to the same checks as the page's edits."""
+        try:
+            text = self.file(name).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise PromptError(f"Cannot read prompt {self.file(name)}: {exc.strerror}.") from None
+        if errors := check(REGISTRY[name], text):
+            raise PromptError(f"Cannot use prompt {self.file(name)}. {' '.join(errors)}")
+        return text
 
     def reload(self):
-        """Read every file again; a file that went missing keeps its last text."""
+        """Read every file again; a file that is missing or fails the checks keeps its last text."""
         for name in REGISTRY:
             try:
                 self.texts[name] = self.read(name)
-            except OSError as exc:
-                logging.warning("Keeping the previous %s prompt: %s", name, exc.strerror)
+            except PromptError as exc:
+                logging.warning("%s Keeping the previous text.", exc)
 
     def __getitem__(self, name):
         return self.texts[name]
@@ -115,7 +117,10 @@ class Prompts:
         text = text.replace("\r\n", "\n").strip()
         if errors := check(prompt, text):
             raise Invalid([{"path": name, "message": error} for error in errors])
-        current = self.read(name) if self.file(name).exists() else self.texts[name]
+        try:
+            current = self.read(name)
+        except PromptError:  # the page shows the text in use, so that is what it may replace
+            current = self.texts[name]
         if if_match != etag(current):
             raise Conflict()
         write_atomic(self.file(name), text + "\n")

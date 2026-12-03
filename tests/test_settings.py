@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from stackchan import settings as config
-from stackchan.prompts import REGISTRY, Prompts, check
+from stackchan.prompts import REGISTRY, PromptError, Prompts, check
 from stackchan.settings import (ASR_MODELS, REALTIME_MODELS, REALTIME_VOICES, TTS_MODELS, Conflict, Invalid,
                                 SettingsError, SettingsFile, etag, kokoro, load, schema, settings)
 from support import ROOT, copy_settings, make_prompts, temp_folder
@@ -125,6 +125,20 @@ class PromptsTest(unittest.TestCase):
         with self.assertLogs(level="WARNING"):
             prompts.reload()
         self.assertTrue(prompts["system/camera"])
+
+    def test_hand_edits_meet_the_same_checks(self):
+        prompts = make_prompts(self)
+        name, before = "realtime/web-search", prompts["realtime/web-search"]
+        prompts.file(name).write_text(before.replace("{today}", "{date}"), encoding="utf-8")
+        with self.assertLogs(level="WARNING") as logs:
+            prompts.reload()
+        self.assertIn("web-search.md. Keep {today}", logs.output[0])
+        self.assertEqual(prompts[name], before)  # search keeps working on the last good text
+        with self.assertRaisesRegex(PromptError, r"web-search\.md\. Keep \{today\}"):
+            Prompts(prompts.folder)  # and the bridge refuses to start on it
+        # The page shows the text in use, and saving over the broken file works.
+        prompts.save(name, before, etag(prompts[name]))
+        self.assertEqual(prompts.file(name).read_text(encoding="utf-8"), before + "\n")
 
 
 if __name__ == "__main__":
