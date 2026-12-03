@@ -444,7 +444,7 @@ function renderEditor(prompt) {
   const area = h("textarea", { spellcheck: "true", "aria-label": `${prompt.title} prompt` });
   area.value = prompt.name in state.drafts ? state.drafts[prompt.name] : prompt.text;
   const count = h("span", {});
-  const status = h("span", { class: "state" });
+  const status = h("span", { class: "state", id: "prompt-state" });
   const revert = h("button", { type: "button", class: "btn",
                                onclick: () => { delete state.drafts[prompt.name]; renderPane(); } }, "Revert");
   const save = h("button", { type: "button", class: "btn primary", onclick: () => savePrompt(prompt.name),
@@ -495,8 +495,10 @@ async function savePrompt(name, { overwrite = false } = {}) {
       prompt.text = text.replace(/\r\n/g, "\n").trim();
       prompt.etag = result.data.etag;
       delete state.drafts[name];
-      if (state.selected === name) renderPane(); else refreshSide();
-      toast(`Saved ${prompt.title}. StackChan uses it from the next conversation.`);
+      if (state.selected === name) {
+        renderPane();  // the bar keeps this until the next edit
+        document.getElementById("prompt-state").textContent = "Saved · StackChan uses it from the next conversation";
+      } else refreshSide();
     } else if (result.status === 400) {
       notice("error", "Not saved:", (result.data.errors || []).map((e) => e.message));
     } else if (result.status === 412) {
@@ -775,8 +777,7 @@ async function saveSettings({ overwrite = false } = {}) {
       for (const entry of fields.values()) clearOne(entry);
       for (const card of app.querySelectorAll(".section.invalid")) card.classList.remove("invalid");
       renderBanner();
-      updateSaveBar();
-      toast("Saved settings.json. Restart the bridge to apply.");
+      updateSaveBar();  // the bar says "Saved · restart the bridge to apply"
     } else if (result.status === 400) {
       showErrors(result.data.errors || [{ path: "", message: result.data.error }]);
     } else if (result.status === 412) {
