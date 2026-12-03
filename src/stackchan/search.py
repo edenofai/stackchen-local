@@ -5,27 +5,26 @@ from datetime import datetime
 
 from aiohttp import ClientError, ClientTimeout
 
-from .settings import settings
 
-
-SEARCH = settings.realtime.web_search
+URL = "https://api.openai.com/v1/responses"
+MODEL, EFFORT, TIMEOUT = "gpt-5.4-mini", "low", 40  # the model that searches; seconds to wait for a sourced answer
 
 
 async def web_search(client, url, key, prompts, query):
     today = datetime.now().astimezone().date().isoformat()
     request = {
-        "model": SEARCH.model,
+        "model": MODEL,
         "store": False,
         "tools": [{"type": "web_search", "external_web_access": True}],
         "tool_choice": "required",
         "max_tool_calls": 1,
-        "reasoning": {"effort": SEARCH.reasoning_effort},
+        "reasoning": {"effort": EFFORT},
         "instructions": prompts.format("realtime/web-search", today=today),
         "input": query,
     }
     try:
         async with client.post(url, headers={"Authorization": f"Bearer {key}"},
-                               json=request, timeout=ClientTimeout(total=SEARCH.timeout_s)) as response:
+                               json=request, timeout=ClientTimeout(total=TIMEOUT)) as response:
             response.raise_for_status()
             data = await response.json()
     except (ClientError, TimeoutError, ValueError) as exc:

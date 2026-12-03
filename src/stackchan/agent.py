@@ -10,27 +10,19 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 
-from .settings import settings
 
-
-LOCAL = settings.local
+REASONING_EFFORT = "none"  # spoken replies cannot wait for a hidden chain of thought
+SUMMARY_AFTER, SUMMARY_KEEP = 6000, 20  # summarize past this many tokens, keeping the last messages word for word
 
 
 def chat_model(url, model):
-    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort=LOCAL.reasoning_effort)
-
-
-def pick_model(available, wanted):
-    """Prefer an exact LM Studio id, else the first id containing the requested name."""
-    if wanted in available:
-        return wanted
-    return next((model for model in available if wanted in model), wanted)
+    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort=REASONING_EFFORT)
 
 
 def summarizer(model, prompt):
     """Fold old turns into a summary once the conversation outgrows a fast prompt."""
-    return SummarizationMiddleware(model, trigger=("tokens", LOCAL.summary.trigger_tokens),
-                                   keep=("messages", LOCAL.summary.keep_messages), summary_prompt=prompt)
+    return SummarizationMiddleware(model, trigger=("tokens", SUMMARY_AFTER),
+                                   keep=("messages", SUMMARY_KEEP), summary_prompt=prompt)
 
 
 def tavily_search(prompts, max_results=3, excerpt_chars=300):

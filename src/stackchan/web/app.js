@@ -17,6 +17,7 @@ const state = {
   preview: { backend: "local", search: null },
   settings: null,    // { data, schema, etag, restart_needed }
   draft: null,       // unsaved settings
+  lmstudio: { models: [], error: null },  // chat models LM Studio offers for local.model
 };
 const fields = new Map();  // settings path -> { box, message } for showing errors
 
@@ -147,9 +148,11 @@ async function start() {
   document.body.dataset.view = "loading";
   put(app, h("div", { class: "loading" }, "Loading…"));
   try {
-    const [prompts, settings] = await Promise.all([api("/admin/api/prompts"), api("/admin/api/settings")]);
+    const [prompts, settings, models] = await Promise.all([
+      api("/admin/api/prompts"), api("/admin/api/settings"), api("/admin/api/models")]);
     state.prompts = prompts.data.prompts;
     loadSettings(settings);
+    state.lmstudio = { models: models.data.models || [], error: models.data.error || null };
   } catch (error) {
     if (error instanceof SignedOut) return;
     put(app, h("div", { class: "loading" }, error.message));
@@ -466,54 +469,46 @@ function numberInput(id, path, node, value) {
   });
 }
 
+// A dropdown's options: LM Studio's models for the local model, else the schema's enum or examples. The saved value
+// stays selectable when the list lacks it, so opening the page never changes a setting.
+function choices(key, node, value) {
+  let options;
+  if (key === "local.model") {
+    options = state.lmstudio.models.map((model) => ({ value: model.id, label: [model.id,
+      model.loaded && "loaded", model.vision && "vision", model.tools ? "tool use" : "no tool use"].filter(Boolean).join(" · ") }));
+  } else if (node.enum || node.examples) {
+    options = (node.enum || node.examples).map((option) => ({ value: option, label: option }));
+  } else {
+    return null;
+  }
+  if (!options.some((option) => option.value === value)) options.unshift({ value, label: `${value} (not listed)` });
+  return options;
+}
+
 function field(path, node, value) {
   const id = `f-${path.join("-")}`;
-  const title = node.title || path.at(-1);
+  const key = path.join(".");
+  const options = choices(key, node, value);
   let control;
-  let labelled = true;
-  if (node.enum) {
+  if (options) {
     control = h("select", { id, onchange: (event) => setValue(path, event.target.value) },
-      node.enum.map((option) => h("option", { value: option, selected: option === value }, option)));
+      options.map((option) => h("option", { value: option.value, selected: option.value === value }, option.label)));
   } else if (node.type === "integer" || node.type === "number") {
     control = numberInput(id, path, node, value);
   } else if (node.type === "boolean") {
     control = h("input", { id, type: "checkbox", checked: value, onchange: (event) => setValue(path, event.target.checked) });
-  } else if (node.type === "object") {
-    labelled = false;
-    control = mapEditor(id, path, value, title);
   } else {
     control = h("input", { id, type: "text", value: value ?? "", spellcheck: "false", autocomplete: "off",
                            oninput: (event) => setValue(path, event.target.value) });
   }
+  const note = key === "local.model" && state.lmstudio.error;
   const message = h("p", { class: "error", hidden: true });
   const box = h("div", { class: "field" },
     h("div", { class: "field-text" },
-      labelled ? h("label", { for: id }, title) : h("span", { class: "label", id: `${id}-label` }, title),
+      h("label", { for: id }, node.title || path.at(-1)),
       node.description ? h("p", { class: "help" }, node.description) : null),
-    h("div", { class: "field-control" }, control, message));
-  fields.set(path.join("."), { box, message });
-  return box;
-}
-
-function mapEditor(id, path, value, title) {
-  const rows = Object.entries(value).map(([key, item]) => ({ key, item }));
-  const box = h("div", { class: "map", role: "group", "aria-labelledby": `${id}-label` });
-  const commit = () => setValue(path, Object.fromEntries(rows.filter((row) => row.key).map((row) => [row.key, row.item])));
-  const draw = () => put(box,
-    ...rows.map((row, index) => h("div", { class: "map-row" },
-      h("input", { type: "text", value: row.key, spellcheck: "false", "aria-label": `${title}, key ${index + 1}`,
-                   oninput: (event) => { row.key = event.target.value.trim(); commit(); } }),
-      h("span", { class: "arrow", "aria-hidden": "true" }, "→"),
-      h("input", { type: "text", value: row.item, spellcheck: "false", "aria-label": `${title}, value ${index + 1}`,
-                   oninput: (event) => { row.item = event.target.value.trim(); commit(); } }),
-      h("button", { type: "button", class: "icon", "aria-label": `Remove ${row.key || "this row"}`,
-                    onclick: () => { rows.splice(index, 1); commit(); draw(); } }, "×"))),
-    h("button", { type: "button", class: "btn subtle", onclick: () => {
-      rows.push({ key: "", item: "" });
-      draw();
-      box.querySelectorAll(".map-row")[rows.length - 1].querySelector("input").focus();
-    } }, "Add a row"));
-  draw();
+    h("div", { class: "field-control" }, control, note ? h("p", { class: "help warn" }, note) : null, message));
+  fields.set(key, { box, message });
   return box;
 }
 

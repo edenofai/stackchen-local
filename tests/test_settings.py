@@ -6,7 +6,8 @@ import unittest
 
 from stackchan import settings as config
 from stackchan.prompts import REGISTRY, Prompts, check
-from stackchan.settings import Conflict, Invalid, SettingsError, SettingsFile, etag, load, schema, settings
+from stackchan.settings import (ASR_MODELS, REALTIME_MODELS, REALTIME_VOICES, TTS_MODELS, Conflict, Invalid,
+                                SettingsError, SettingsFile, etag, kokoro, load, schema, settings)
 from support import ROOT, copy_settings, make_prompts, temp_folder
 
 
@@ -29,12 +30,20 @@ class SettingsTest(unittest.TestCase):
 
     def test_paths_resolve_against_the_settings_folder(self):
         file = copy_settings(self)
-        data = json.loads(file.read_text(encoding="utf-8"))
-        data["paths"]["memory"] = "/tmp/elsewhere.sqlite"
-        file.write_text(json.dumps(data), encoding="utf-8")
         loaded = load(file)
         self.assertEqual(loaded.path("prompts"), file.parent / "prompts")
-        self.assertEqual(str(loaded.path("memory")), "/tmp/elsewhere.sqlite")
+        self.assertEqual(loaded.path("memory"), file.parent / "memory.sqlite")
+
+    def test_dropdowns_offer_the_shipped_values(self):
+        """The console preselects each shipped value from its list, not as an unlisted extra."""
+        self.assertIn(settings.realtime.model, REALTIME_MODELS)
+        self.assertIn(settings.realtime.voice, REALTIME_VOICES)
+        self.assertIn(settings.speech.asr, ASR_MODELS)
+        self.assertIn(settings.speech.tts, TTS_MODELS)
+        for language, voice in settings.speech.voices:
+            self.assertIn(voice, kokoro(language))
+            for option in kokoro(language):  # and validation accepts every voice the dropdown offers
+                config.Voices.model_validate({**settings.speech.voices.model_dump(), language: option})
 
     def test_environment_names_the_file(self):
         file = copy_settings(self)
@@ -51,22 +60,24 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaisesRegex(SettingsError, "not valid JSON"):
             load(folder / "settings.json")
         data = json.loads((ROOT / "settings.json").read_text(encoding="utf-8"))
-        data["realtime"]["web_search"]["timeout_s"] = 0
+        data["server"]["port"] = 0
         (folder / "settings.json").write_text(json.dumps(data), encoding="utf-8")
-        with self.assertRaisesRegex(SettingsError, r"realtime\.web_search\.timeout_s: Input should be greater than 0"):
+        with self.assertRaisesRegex(SettingsError, r"server\.port: Input should be greater than or equal to 1"):
             load(folder / "settings.json")
 
     def test_validation_names_each_field(self):
         data = json.loads((ROOT / "settings.json").read_text(encoding="utf-8"))
         data["server"]["port"] = "twelve"
-        data["local"]["summary"]["keep_messages"] = 1
-        data["local"]["lmstudio_url"] = "http://127.0.0.1:1234/"
-        data["speech"]["languages"]["german"] = "d"
+        data["server"]["log_level"] = "DEBUG"  # fixed in code now
+        data["speech"]["voices"]["spanish"] = "ff_siwis"
+        data["speech"]["voices"]["german"] = "af_bella"  # one row per supported language
         data["vad"] = {"aggressiveness": 2}  # robot constants live in code, not here
         with self.assertRaises(Invalid) as caught:
             config.validate(data)
-        self.assertEqual({error["path"] for error in caught.exception.errors},
-                         {"server.port", "local.summary.keep_messages", "local.lmstudio_url", "speech.voices", "vad"})
+        errors = {error["path"]: error["message"] for error in caught.exception.errors}
+        self.assertEqual(set(errors), {"server.port", "server.log_level", "speech.voices.spanish",
+                                       "speech.voices.german", "vad"})
+        self.assertEqual(errors["speech.voices.spanish"], "ff_siwis is not a Spanish voice")
 
     def test_save_checks_the_etag_and_keeps_the_schema_link(self):
         file = copy_settings(self)

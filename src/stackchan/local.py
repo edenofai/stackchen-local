@@ -5,19 +5,18 @@ import contextlib
 import logging
 import time
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from openai import APIError
 
-from . import agent
+from . import agent, lmstudio
 from .sentences import Sentences
-from .settings import settings
 from .tools import Toolbox
 from .vad import RATE, Endpointer
 
 
-STEPS = settings.local.max_graph_steps  # graph steps per reply
+STEPS = 12  # agent graph steps per reply: about five model calls with tool rounds between them
 # The firmware sleeps once it has been idle this many seconds with no session open. A robot away this long has
 # (on battery) slept, and its next connection, from a tap or the wake word, starts a new, blank conversation.
 SLEEP = 300
@@ -32,12 +31,11 @@ class Local:
 
     async def start(self):
         try:
-            async with ClientSession(timeout=ClientTimeout(total=5)) as http:
-                async with http.get(f"{self.url}/v1/models") as response:
-                    available = [entry["id"] for entry in (await response.json())["data"]]
-            self.model = agent.pick_model(available, self.model)
-            if self.model not in available:
-                logging.warning("LM Studio does not list %s. Available: %s", self.model, ", ".join(available))
+            listed = await lmstudio.models(self.url)
+            self.model = lmstudio.pick(listed, self.model)
+            if self.model not in [model["id"] for model in listed]:
+                logging.warning("LM Studio does not list %s. Available: %s", self.model,
+                                ", ".join(model["id"] for model in listed))
         except (ClientError, TimeoutError, ValueError, KeyError) as exc:
             logging.warning("LM Studio is not reachable at %s (%s). Start its server before talking.",
                             self.url, str(exc) or type(exc).__name__)

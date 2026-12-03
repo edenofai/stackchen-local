@@ -390,8 +390,9 @@ pre.preview {
 .fields > .field, .fields > .subsection { padding: 18px 0; border-top: 1px solid var(--line); }
 .fields > :first-child { border-top: 0; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px 32px; align-items: start; }
-.field-text label, .field-text .label { display: block; font-weight: 600; font-size: 14px; }
+.field-text label { display: block; font-weight: 600; font-size: 14px; }
 .help { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.help.warn { margin-top: 6px; color: var(--warn); }
 .error { margin: 6px 0 0; color: var(--danger); font-size: 13px; font-weight: 600; }
 .field input[type="text"], .field input[type="number"], .field select {
   width: 100%;
@@ -403,7 +404,6 @@ pre.preview {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .field input[type="number"] { max-width: 160px; font-variant-numeric: tabular-nums; }
-.field select { max-width: 200px; }
 .field input:focus, .field select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 4px var(--focus-ring); }
 .field.invalid input, .field.invalid select { border-color: var(--danger); }
 .subsection { padding-left: 0; }
@@ -412,22 +412,6 @@ pre.preview {
 .subsection > .fields { margin-top: 10px; padding-left: 18px; border-left: 2px solid var(--line); }
 .subsection > .fields > .field { padding: 14px 0; }
 .subsection.invalid > .fields { border-left-color: var(--danger); }
-
-.icon {
-  padding: 2px 7px;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--faint);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-.icon:hover { background: var(--danger-soft); color: var(--danger); }
-.map { display: grid; gap: 8px; }
-.map-row { display: grid; grid-template-columns: minmax(0, 0.8fr) auto minmax(0, 1.4fr) auto; gap: 8px; align-items: center; }
-.map-row .arrow { color: var(--faint); }
-.map .btn { justify-self: start; margin-top: 2px; }
 
 .savebar {
   position: fixed;

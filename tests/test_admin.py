@@ -3,6 +3,7 @@ import os
 import unittest
 from unittest import mock
 
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from stackchan.admin import Admin
@@ -50,7 +51,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/admin/settings.py")).status, 404)
         for method, path in [("GET", "/admin/api/prompts"), ("PUT", "/admin/api/prompts/personality"),
                              ("GET", "/admin/api/preview"), ("GET", "/admin/api/settings"),
-                             ("PUT", "/admin/api/settings")]:
+                             ("PUT", "/admin/api/settings"), ("GET", "/admin/api/models")]:
             for token in ("", "wrong"):
                 self.assertEqual((await self.api(method, path, {}, token=token))[0], 401, (method, path, token))
 
@@ -108,23 +109,51 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         data = body["data"]
 
         data["server"]["port"] = 12801
-        data["realtime"]["web_search"]["timeout_s"] = -1
-        data["local"]["summary"]["keep_messages"] = 1
+        data["realtime"]["voice"] = "cedar"
+        data["speech"]["voices"]["french"] = "af_bella"
         status, body, _ = await self.api("PUT", "/admin/api/settings", {"data": data}, etag)
         self.assertEqual(status, 400)
-        self.assertEqual({error["path"] for error in body["errors"]},
-                         {"realtime.web_search.timeout_s", "local.summary.keep_messages"})
+        self.assertEqual(body["errors"], [{"path": "speech.voices.french", "message": "af_bella is not a French voice"}])
 
-        data["realtime"]["web_search"]["timeout_s"] = 30
-        data["local"]["summary"]["keep_messages"] = 20
+        data["speech"]["voices"]["french"] = "ff_siwis"
         status, body, new_etag = await self.api("PUT", "/admin/api/settings", {"data": data}, etag)
         self.assertEqual((status, body["etag"]), (200, new_etag))
         saved = json.loads(self.settings_file.read_text(encoding="utf-8"))
         self.assertEqual(saved["$schema"], "./settings.schema.json")
-        self.assertEqual((saved["server"]["port"], saved["realtime"]["web_search"]["timeout_s"]), (12801, 30.0))
+        self.assertEqual((saved["server"]["port"], saved["realtime"]["voice"]), (12801, "cedar"))
         _, body, _ = await self.api("GET", "/admin/api/settings")
         self.assertTrue(body["restart_needed"])  # the running bridge still has the old values
         self.assertEqual((await self.api("PUT", "/admin/api/settings", {"data": data}, etag))[0], 412)
+
+    async def test_lmstudio_models(self):
+        async def models(request):
+            return web.json_response({"data": [
+                {"id": "qwen/qwen3.6-35b-a3b:2", "type": "vlm", "state": "loaded", "capabilities": ["tool_use"]},
+                {"id": "qwen/qwen3.6-35b-a3b", "type": "vlm", "state": "not-loaded", "capabilities": ["tool_use"]},
+                {"id": "plain-llm", "type": "llm", "state": "not-loaded"},
+                {"id": "text-embedding-nomic-embed-text-v1.5", "type": "embeddings", "state": "not-loaded"}]})
+
+        server = web.Application()
+        server.router.add_get("/api/v0/models", models)
+        lmstudio = TestServer(server)
+        await lmstudio.start_server()
+        self.addAsyncCleanup(lmstudio.close)
+        url = str(lmstudio.make_url("")).rstrip("/")
+        for admin in (Admin(self.prompts, SettingsFile(self.settings_file), url),
+                      Admin(self.prompts, SettingsFile(self.settings_file), "http://127.0.0.1:9")):
+            client = TestClient(TestServer(make_app("robot-secret", Backend(), admin)))
+            await client.start_server()
+            self.addAsyncCleanup(client.close)
+            response = await client.get("/admin/api/models", headers={"Authorization": "Bearer robot-secret"})
+            self.assertEqual(response.status, 200)
+            body = await response.json()
+            if admin.lmstudio_url == url:  # one entry per model, embeddings left out
+                self.assertEqual(body, {"models": [
+                    {"id": "qwen/qwen3.6-35b-a3b", "loaded": True, "vision": True, "tools": True},
+                    {"id": "plain-llm", "loaded": False, "vision": False, "tools": False}]})
+            else:  # LM Studio is not running: the page explains instead of failing
+                self.assertEqual(body["models"], [])
+                self.assertIn("LM Studio is not answering at http://127.0.0.1:9", body["error"])
 
 
 if __name__ == "__main__":

@@ -13,13 +13,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
 
-from stackchan import agent, tools
+from stackchan import agent, lmstudio, tools
 from stackchan.audio import FRAME_BYTES
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
-from stackchan.speech import kokoro_language
+from stackchan.speech import kokoro_voice
 from stackchan.tools import HEAD
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
 from support import make_prompts
@@ -64,7 +64,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.requests, self.replies, self.rpcs = [], [], []
 
         async def models(request):
-            return web.json_response({"data": [{"id": "lmstudio/test-model-mlx"}]})
+            return web.json_response({"data": [
+                {"id": "lmstudio/test-model-mlx", "type": "llm", "state": "loaded", "capabilities": ["tool_use"]},
+                {"id": "text-embedding-test", "type": "embeddings", "state": "not-loaded"}]})
 
         async def completions(request):
             self.requests.append(await request.json())
@@ -78,10 +80,10 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await response.write(b"data: [DONE]\n\n")
             return response
 
-        lmstudio = web.Application()
-        lmstudio.router.add_get("/v1/models", models)
-        lmstudio.router.add_post("/v1/chat/completions", completions)
-        mock_server = TestServer(lmstudio)
+        server = web.Application()
+        server.router.add_get("/api/v0/models", models)
+        server.router.add_post("/v1/chat/completions", completions)
+        mock_server = TestServer(server)
         await mock_server.start_server()
         self.addAsyncCleanup(mock_server.close)
         self.speech = FakeSpeech()
@@ -382,17 +384,24 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(Sentences().feed("上海今天18°C。"), ["上海今天18摄氏度。"])
 
     def test_pick_model(self):
-        available = ["qwen3.6-35b-a3b-mlx", "qwen/qwen3.8-27b"]
-        self.assertEqual(agent.pick_model(available, "qwen3.6-35b-a3b"), "qwen3.6-35b-a3b-mlx")
-        self.assertEqual(agent.pick_model(available, "qwen/qwen3.8-27b"), "qwen/qwen3.8-27b")
-        self.assertEqual(agent.pick_model(available, "missing"), "missing")
+        def model(id, loaded=False):
+            return {"id": id, "loaded": loaded}
+        listed = [model("qwen3.6-35b-a3b-mlx"), model("qwen/qwen3.8-27b")]
+        self.assertEqual(lmstudio.pick(listed, "qwen3.6-35b-a3b"), "qwen3.6-35b-a3b-mlx")
+        self.assertEqual(lmstudio.pick(listed, "qwen/qwen3.8-27b"), "qwen/qwen3.8-27b")
+        self.assertEqual(lmstudio.pick(listed, "missing"), "missing")
+        # A loaded second copy is used rather than loading the model again; with none loaded, the exact id wins.
+        copies = [model("qwen/qwen3.6-35b-a3b:2", loaded=True), model("qwen/qwen3.6-35b-a3b")]
+        self.assertEqual(lmstudio.pick(copies, "qwen/qwen3.6-35b-a3b"), "qwen/qwen3.6-35b-a3b:2")
+        copies[0]["loaded"] = False
+        self.assertEqual(lmstudio.pick(copies, "qwen/qwen3.6-35b-a3b"), "qwen/qwen3.6-35b-a3b")
 
-    def test_kokoro_language(self):
-        self.assertEqual(kokoro_language("Hello", "english"), "a")
-        self.assertEqual(kokoro_language("你好", "english"), "z")
-        self.assertEqual(kokoro_language("OK", "chinese"), "a")
-        self.assertEqual(kokoro_language("Hola", "spanish"), "e")
-        self.assertEqual(kokoro_language("Hallo", "german"), "a")
+    def test_kokoro_voice(self):
+        self.assertEqual(kokoro_voice("Hello", "english"), "af_bella")
+        self.assertEqual(kokoro_voice("你好", "english"), "zf_xiaobei")
+        self.assertEqual(kokoro_voice("OK", "chinese"), "af_bella")
+        self.assertEqual(kokoro_voice("Hola", "spanish"), "ef_dora")
+        self.assertEqual(kokoro_voice("Hallo", "german"), "af_bella")
 
     def test_endpointer(self):
         vad = Endpointer()

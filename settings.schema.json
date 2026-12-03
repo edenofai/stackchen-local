@@ -4,75 +4,16 @@
     "Local": {
       "additionalProperties": false,
       "properties": {
-        "lmstudio_url": {
-          "title": "LM Studio URL",
-          "type": "string"
-        },
         "model": {
-          "description": "Matched against LM Studio's model ids, so -mlx and qwen/ variants both work. Choose a tool-capable model, and a vision model for camera questions.",
+          "description": "An LM Studio model. Choose one with tool use, and a vision model for camera questions.",
           "title": "Model",
           "type": "string"
-        },
-        "reasoning_effort": {
-          "description": "Spoken replies cannot wait for a hidden chain of thought.",
-          "enum": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh"
-          ],
-          "title": "Reasoning effort",
-          "type": "string"
-        },
-        "max_graph_steps": {
-          "description": "Agent graph steps per reply. 12 allows about five model calls with tool rounds between them.",
-          "maximum": 100,
-          "minimum": 3,
-          "title": "Steps per reply",
-          "type": "integer"
-        },
-        "summary": {
-          "$ref": "#/$defs/Summary",
-          "title": "Memory summary"
         }
       },
       "required": [
-        "lmstudio_url",
-        "model",
-        "reasoning_effort",
-        "max_graph_steps",
-        "summary"
+        "model"
       ],
       "title": "Local",
-      "type": "object"
-    },
-    "Paths": {
-      "additionalProperties": false,
-      "properties": {
-        "prompts": {
-          "description": "Relative paths start at the folder of settings.json.",
-          "title": "Prompts folder",
-          "type": "string"
-        },
-        "models": {
-          "description": "Local mode. Missing speech models download here on first start.",
-          "title": "Speech models folder",
-          "type": "string"
-        },
-        "memory": {
-          "description": "Local mode. SQLite file of past conversations.",
-          "title": "Memory database",
-          "type": "string"
-        }
-      },
-      "required": [
-        "prompts",
-        "models",
-        "memory"
-      ],
-      "title": "Paths",
       "type": "object"
     },
     "Realtime": {
@@ -80,45 +21,35 @@
       "properties": {
         "model": {
           "description": "OpenAI Realtime model.",
+          "examples": [
+            "gpt-realtime-2.1",
+            "gpt-realtime-2.1-mini",
+            "gpt-realtime-2"
+          ],
           "title": "Model",
           "type": "string"
         },
         "voice": {
-          "description": "Realtime voice, such as marin or cedar.",
+          "description": "The voice StackChan speaks with.",
+          "examples": [
+            "marin",
+            "cedar",
+            "alloy",
+            "ash",
+            "ballad",
+            "coral",
+            "echo",
+            "sage",
+            "shimmer",
+            "verse"
+          ],
           "title": "Voice",
           "type": "string"
-        },
-        "url": {
-          "title": "Realtime URL",
-          "type": "string"
-        },
-        "vad_silence_ms": {
-          "description": "Silence that ends the user's turn, measured by OpenAI's server VAD.",
-          "maximum": 3000,
-          "minimum": 100,
-          "title": "End-of-turn silence (ms)",
-          "type": "integer"
-        },
-        "push_to_talk_tail_ms": {
-          "description": "Silence added when push-to-talk stops, so server VAD can close a turn that was cut off.",
-          "maximum": 3000,
-          "minimum": 0,
-          "title": "Push-to-talk tail (ms)",
-          "type": "integer"
-        },
-        "web_search": {
-          "$ref": "#/$defs/WebSearch",
-          "description": "search_web in Realtime mode uses OpenAI's Responses API with its web search tool.",
-          "title": "Web search"
         }
       },
       "required": [
         "model",
-        "voice",
-        "url",
-        "vad_silence_ms",
-        "push_to_talk_tail_ms",
-        "web_search"
+        "voice"
       ],
       "title": "Realtime",
       "type": "object"
@@ -137,22 +68,11 @@
           "minimum": 1,
           "title": "Port",
           "type": "integer"
-        },
-        "log_level": {
-          "enum": [
-            "DEBUG",
-            "INFO",
-            "WARNING",
-            "ERROR"
-          ],
-          "title": "Log level",
-          "type": "string"
         }
       },
       "required": [
         "host",
-        "port",
-        "log_level"
+        "port"
       ],
       "title": "Server",
       "type": "object"
@@ -161,103 +81,132 @@
       "additionalProperties": false,
       "properties": {
         "asr": {
-          "description": "Hugging Face repo of Qwen3-ASR for MLX.",
-          "title": "Speech recognition model",
+          "description": "Qwen3-ASR for MLX. 1.7B hears more accurately than 0.6B but takes longer. A new model downloads into models/ when the bridge starts.",
+          "examples": [
+            "mlx-community/Qwen3-ASR-0.6B-8bit",
+            "mlx-community/Qwen3-ASR-1.7B-8bit"
+          ],
+          "title": "Speech recognition (STT)",
           "type": "string"
         },
         "tts": {
-          "description": "Hugging Face repo of Kokoro for MLX.",
-          "title": "Speech synthesis model",
+          "description": "Kokoro for MLX.",
+          "examples": [
+            "mlx-community/Kokoro-82M-bf16"
+          ],
+          "title": "Speech synthesis (TTS)",
           "type": "string"
         },
-        "languages": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Kokoro language code for each non-English language Qwen3-ASR reports. Mandarin is chosen from the reply text instead, and other languages use American English (a).",
-          "title": "Kokoro language by spoken language",
-          "type": "object"
-        },
         "voices": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "A voice's first letter is its language code, as in af_bella or zf_xiaobei. See the Kokoro voice catalog.",
-          "title": "Kokoro voice by language code",
-          "type": "object"
+          "$ref": "#/$defs/Voices",
+          "description": "The Kokoro voice for each language Qwen3-ASR hears.",
+          "title": "Voice by language"
         }
       },
       "required": [
         "asr",
         "tts",
-        "languages",
         "voices"
       ],
       "title": "Speech",
       "type": "object"
     },
-    "Summary": {
+    "Voices": {
       "additionalProperties": false,
       "properties": {
-        "trigger_tokens": {
-          "description": "Old turns fold into a summary once the conversation outgrows a fast prompt.",
-          "minimum": 500,
-          "title": "Summarize after (tokens)",
-          "type": "integer"
-        },
-        "keep_messages": {
-          "description": "Recent messages kept word for word.",
-          "minimum": 2,
-          "title": "Messages kept",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "trigger_tokens",
-        "keep_messages"
-      ],
-      "title": "Summary",
-      "type": "object"
-    },
-    "WebSearch": {
-      "additionalProperties": false,
-      "properties": {
-        "url": {
-          "title": "Responses API URL",
-          "type": "string"
-        },
-        "model": {
-          "description": "The OpenAI model that runs search_web.",
-          "title": "Search model",
-          "type": "string"
-        },
-        "reasoning_effort": {
-          "enum": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh"
+        "english": {
+          "description": "Also speaks every language without a row here.",
+          "examples": [
+            "af_alloy",
+            "af_aoede",
+            "af_bella",
+            "af_heart",
+            "af_jessica",
+            "af_kore",
+            "af_nicole",
+            "af_nova",
+            "af_river",
+            "af_sarah",
+            "af_sky",
+            "am_adam",
+            "am_echo",
+            "am_eric",
+            "am_fenrir",
+            "am_liam",
+            "am_michael",
+            "am_onyx",
+            "am_puck",
+            "am_santa",
+            "bf_alice",
+            "bf_emma",
+            "bf_isabella",
+            "bf_lily",
+            "bm_daniel",
+            "bm_fable",
+            "bm_george",
+            "bm_lewis"
           ],
-          "title": "Reasoning effort",
+          "title": "English",
           "type": "string"
         },
-        "timeout_s": {
-          "description": "How long to wait for a sourced answer.",
-          "exclusiveMinimum": 0,
-          "maximum": 120,
-          "title": "Timeout (s)",
-          "type": "number"
+        "mandarin": {
+          "description": "Speaks every reply that contains Chinese characters.",
+          "examples": [
+            "zf_xiaobei",
+            "zf_xiaoni",
+            "zf_xiaoxiao",
+            "zf_xiaoyi",
+            "zm_yunjian",
+            "zm_yunxi",
+            "zm_yunxia",
+            "zm_yunyang"
+          ],
+          "title": "Mandarin",
+          "type": "string"
+        },
+        "spanish": {
+          "examples": [
+            "ef_dora",
+            "em_alex",
+            "em_santa"
+          ],
+          "title": "Spanish",
+          "type": "string"
+        },
+        "french": {
+          "examples": [
+            "ff_siwis"
+          ],
+          "title": "French",
+          "type": "string"
+        },
+        "italian": {
+          "examples": [
+            "if_sara",
+            "im_nicola"
+          ],
+          "title": "Italian",
+          "type": "string"
+        },
+        "portuguese": {
+          "examples": [
+            "pf_dora",
+            "pm_alex",
+            "pm_santa"
+          ],
+          "title": "Portuguese",
+          "type": "string"
         }
       },
       "required": [
-        "url",
-        "model",
-        "reasoning_effort",
-        "timeout_s"
+        "english",
+        "mandarin",
+        "spanish",
+        "french",
+        "italian",
+        "portuguese"
       ],
-      "title": "WebSearch",
+      "title": "Voices",
       "type": "object"
     }
   },
@@ -266,10 +215,6 @@
   "properties": {
     "server": {
       "$ref": "#/$defs/Server"
-    },
-    "paths": {
-      "$ref": "#/$defs/Paths",
-      "title": "Files"
     },
     "realtime": {
       "$ref": "#/$defs/Realtime",
@@ -292,7 +237,6 @@
   },
   "required": [
     "server",
-    "paths",
     "realtime",
     "local",
     "speech"

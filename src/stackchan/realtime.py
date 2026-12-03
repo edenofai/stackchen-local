@@ -8,27 +8,29 @@ from functools import partial
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
+from . import search
 from .audio import RATE
-from .search import web_search
 from .settings import settings
 from .tools import Toolbox
 
 
 REALTIME = settings.realtime
 MODEL = REALTIME.model
+URL = "wss://api.openai.com/v1/realtime"
+SILENCE_MS = 550  # silence that ends the user's turn, measured by OpenAI's server VAD
 
 
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * REALTIME.push_to_talk_tail_ms // 1000))  # so server VAD closes the turn
+PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * 700 // 1000))  # 0.7 s of silence, so server VAD closes a cut-off turn
 
 
 class Realtime:
     mic_rate = RATE
 
-    def __init__(self, key, model, prompts, api_url=REALTIME.url, responses_url=REALTIME.web_search.url):
+    def __init__(self, key, model, prompts, api_url=URL, responses_url=search.URL):
         self.key, self.model, self.prompts = key, model, prompts
         self.api_url, self.responses_url = api_url, responses_url
 
@@ -44,8 +46,8 @@ class Realtime:
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
                 logging.info("Device connected to %s", self.model)
                 self.prompts.reload()  # prompts edited since the last conversation apply from this one
-                search = partial(web_search, client, self.responses_url, self.key, self.prompts)
-                await Conversation(device, api, Toolbox(device, self.prompts, search)).run()
+                lookup = partial(search.web_search, client, self.responses_url, self.key, self.prompts)
+                await Conversation(device, api, Toolbox(device, self.prompts, lookup)).run()
 
 
 class Conversation:
@@ -62,7 +64,7 @@ class Conversation:
             "instructions": self.toolbox.instructions(),
             "tools": self.tools(),
             "audio": {"input": {"format": pcm, "turn_detection": {
-                "type": "server_vad", "silence_duration_ms": REALTIME.vad_silence_ms, "interrupt_response": False}},
+                "type": "server_vad", "silence_duration_ms": SILENCE_MS, "interrupt_response": False}},
                 "output": {"format": pcm, "voice": REALTIME.voice}},
         }})
 

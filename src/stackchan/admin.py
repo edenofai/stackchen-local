@@ -5,8 +5,9 @@ import json
 import os
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import ClientError, web
 
+from . import lmstudio
 from .prompts import REGISTRY
 from .settings import Conflict, Invalid, SettingsFile, schema, settings
 from .tools import Toolbox, system_prompt
@@ -20,9 +21,10 @@ FILES = {"style.css": (WEB / "style.css", "text/css"), "app.js": (WEB / "app.js"
 
 
 class Admin:
-    def __init__(self, prompts, settings_file=None):
+    def __init__(self, prompts, settings_file=None, lmstudio_url=lmstudio.URL):
         self.prompts = prompts
         self.settings_file = settings_file or SettingsFile()
+        self.lmstudio_url = lmstudio_url
 
     def register(self, app, token):
         expected = f"Bearer {token}".encode()
@@ -44,6 +46,7 @@ class Admin:
         app.router.add_get("/admin/api/preview", authorize(self.preview))
         app.router.add_get("/admin/api/settings", authorize(self.read_settings))
         app.router.add_put("/admin/api/settings", authorize(self.save_settings))
+        app.router.add_get("/admin/api/models", authorize(self.models))
 
     async def page(self, request):
         return web.FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
@@ -92,6 +95,15 @@ class Admin:
         if not isinstance(body.get("data"), dict):
             return problem(400, "Send the settings as {\"data\": {...}}")
         return saved(lambda if_match: self.settings_file.save(body["data"], if_match), request)
+
+    async def models(self, request):
+        """LM Studio's chat models, for the local model dropdown."""
+        try:
+            listed = await lmstudio.models(self.lmstudio_url, timeout=3)
+        except (ClientError, TimeoutError, ValueError, KeyError):
+            return web.json_response({"models": [], "error": f"LM Studio is not answering at {self.lmstudio_url}. "
+                                                            "Start its server, then reload this page."})
+        return web.json_response({"models": lmstudio.catalog(listed)})
 
 
 async def json_body(request):

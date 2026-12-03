@@ -14,9 +14,7 @@ from .vad import RATE as MIC_RATE
 
 
 ASR, TTS = settings.speech.asr, settings.speech.tts
-# Kokoro language code for each non-English language Qwen3-ASR reports (Mandarin is chosen from the
-# reply text instead), and the voice for each code.
-LANGUAGES, VOICES = settings.speech.languages, settings.speech.voices
+VOICES = settings.speech.voices.model_dump()  # language name -> Kokoro voice
 
 
 def local_model(repo, root):
@@ -29,9 +27,9 @@ def local_model(repo, root):
     return path
 
 
-def kokoro_language(text, language):
-    """Pick Kokoro's G2P from the reply text, falling back on the language the user spoke."""
-    return "z" if HAN.search(text) else LANGUAGES.get(language, "a")
+def kokoro_voice(text, language):
+    """Pick the voice, and with it Kokoro's G2P, from the reply text, else the language the user spoke, else English."""
+    return VOICES["mandarin"] if HAN.search(text) else VOICES.get(language, VOICES["english"])
 
 
 class Speech:
@@ -77,10 +75,10 @@ class Speech:
         return result.text.strip(), next((lang for lang in languages if lang), "").lower()
 
     def _synthesize(self, text, language):
-        code = kokoro_language(text, language)
+        voice = kokoro_voice(text, language)
         try:
             audio = [np.asarray(part.audio, np.float32) for part in
-                     self.tts.generate(text, voice=VOICES[code], lang_code=code)]
+                     self.tts.generate(text, voice=voice, lang_code=voice[0])]
         except Exception:  # one unpronounceable sentence must not end the reply
             logging.exception("Kokoro could not voice %r", text)
             return b""

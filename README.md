@@ -26,7 +26,7 @@ Run `openssl rand -hex 24` and paste the result as `STACKCHAN_TOKEN` in `.env`. 
 
 Qwen3-ASR listens, an LM Studio model handles the conversation, and Kokoro speaks. Audio, photos, and reasoning stay on your Mac. Add `TAVILY_API_KEY` to send web searches to Tavily.
 
-Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge defaults to `qwen3.6-35b-a3b`. To switch, set `local.model` in `settings.json` to a tool-capable model ID, and choose a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
+Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge defaults to `qwen/qwen3.6-35b-a3b`. To switch, pick another model under **Local agent** in the [console](#chapter-5-tune-stackchan), which lists LM Studio’s models. Choose one with tool use, and a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
 
 ```sh
 uv sync --locked --extra local
@@ -67,9 +67,9 @@ uv run --locked --env-file .env stackchan
 | “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
 
-Head movement and camera access depend on the tools the firmware exposes. StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, `speech.voices` in `settings.json` picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
+Head movement and camera access depend on the tools the firmware exposes. StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
 
-In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite. Set `paths.memory` in `settings.json` to choose another database.
+In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
 
 ## Chapter 5. Tune StackChan
 
@@ -78,7 +78,7 @@ The bridge serves a console for prompts and settings. Start the bridge, open `ht
 ![The StackChan console’s Prompts tab. The sidebar lists every prompt by group, and the editor shows prompts/personality.md with Revert and Save buttons.](docs/screenshots/console-prompts.webp)
 
 - **Prompts** edits everything the models are told. Each prompt is a Markdown file in `prompts/`, and saved prompts apply from the next conversation. **What the model sees** shows the full system prompt and tools for each mode.
-- **Settings** edits `settings.json`: models, voices, the server address, and file locations. Robot timings and head limits stay in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
+- **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
 

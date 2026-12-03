@@ -8,11 +8,12 @@ import os
 def backend_for(args, parser, settings, prompts):
     if args.local:
         try:
+            from . import lmstudio
             from .local import Local
             from .speech import Speech
         except ImportError as exc:
             parser.error(f"Local mode needs its extra dependencies ({exc.name}). Run: uv sync --extra local")
-        return Local(Speech(settings.path("models")), prompts, settings.local.model, settings.local.lmstudio_url,
+        return Local(Speech(settings.path("models")), prompts, settings.local.model, lmstudio.URL,
                      settings.path("memory"))
 
     from .realtime import Realtime
@@ -43,7 +44,7 @@ def main():
     from .server import make_app
     from .settings import settings  # exits with the reason if settings.json is missing or invalid
 
-    logging.basicConfig(level=settings.server.log_level, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per LM Studio request otherwise
     try:
         prompts = Prompts(settings.path("prompts"))
