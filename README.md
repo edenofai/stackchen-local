@@ -22,6 +22,8 @@ Run `openssl rand -hex 24` and paste the result as `STACKCHAN_TOKEN` in `.env`. 
 
 ## Chapter 2. Choose a voice
 
+Run one bridge at a time. Stop the running bridge before switching modes.
+
 ### Local on Apple Silicon
 
 Qwen3-ASR listens, an LM Studio model handles the conversation, and Kokoro speaks. Audio, photos, and reasoning stay on your Mac. Add `TAVILY_API_KEY` to send web searches to Tavily.
@@ -38,6 +40,8 @@ The first start downloads any missing speech models to `models/` and warms them 
 ### OpenAI Realtime
 
 The default mode streams audio and sends requested photos to `gpt-realtime-2.1`. Web search uses the OpenAI Responses API. Set `OPENAI_API_KEY` in `.env` before launching. [OpenAI model docs](https://developers.openai.com/api/docs/models/gpt-realtime-2.1)
+
+The Realtime model menu in **Settings** offers `gpt-realtime-2.1`, `gpt-realtime-2.1-mini`, and `gpt-realtime-2`.
 
 ```sh
 uv sync --locked
@@ -75,8 +79,14 @@ In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect w
 
 The bridge serves a console that shows how StackChan is doing and edits its prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
 
-- **Home** shows whether StackChan is connected, with its battery, Wi-Fi, and firmware, the models the bridge is running, and the bridge’s log. It refreshes every minute.
-- **Prompts** lets you edit StackChan’s personality, local spoken replies, and local memory summary. You can also edit their Markdown files in `prompts/`. Saved edits apply from the next conversation. Under **Review**, **System Prompt and Tools** previews the system prompt and built-in tools for each mode. The bridge checks prompt files at startup and keeps the last valid text if an edit breaks a prompt while it’s running.
+- **Home** shows StackChan’s connection, battery, Wi-Fi, and firmware alongside the bridge’s active models and log. It refreshes when you return to it and once a minute while visible. The log shows the newest entries first. Use **Warnings and errors only** to filter it.
+
+  ![StackChan Home showing example robot status, bridge configuration, and log entries.](docs/screenshots/console-home.webp)
+
+- **Prompts** lets you edit **Personality** for both modes and **Spoken replies** and **Memory summary** for Local mode. You can also edit their Markdown files in `prompts/`. Saved edits apply from the next conversation. Under **Review**, select **Full system prompt** to open the read-only **System Prompt and Tools** preview. Select **Local** or **Realtime** and toggle **With web search** to inspect each setup. Tool instructions live in code. The bridge checks prompt files at startup and keeps the last valid text if an edit breaks a prompt while it’s running.
+
+  ![StackChan console with the Personality editor open and the Full system prompt option under Review.](docs/screenshots/console-prompts.webp)
+
 - **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
