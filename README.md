@@ -28,7 +28,7 @@ Run one bridge at a time. Stop the running bridge before switching modes.
 
 Qwen3-ASR listens, an LM Studio model handles the conversation, and Kokoro speaks. Audio, photos, and reasoning stay on your Mac. Add `TAVILY_API_KEY` to send web searches to Tavily.
 
-Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge uses the model named in `settings.json` under `local.model`. To switch, pick another model under **Local agent** in the [console](#chapter-5-tune-stackchan), which lists LM Studio’s models. Choose one with tool use, and a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
+Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge uses the model named in `settings.json` under `local.model`. To switch, pick another model under **Local agent** in the [console](#chapter-5-tune-stackchan), which lists LM Studio’s models. Choose one with tool use, and a vision model for camera questions. **Reasoning**, also under **Local agent**, sets how much the model thinks before it replies. The default, `low`, makes it call its tools when asked, such as to nod, for about 2 s more per reply. `none` replies fastest but often only says it nodded. Reasoning settings work only with a **Discover** catalog model that honors them. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
 
 ```sh
 uv sync --locked --extra local
@@ -91,7 +91,7 @@ The bridge serves a console that shows how StackChan is doing and edits its prom
 
   ![StackChan console with the Personality editor open and the Full system prompt option under Review.](docs/screenshots/console-prompts.webp)
 
-- **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
+- **Settings** edits `settings.json`: the server address, models, the local model’s reasoning, and voices, each from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
 

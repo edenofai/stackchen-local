@@ -15,7 +15,7 @@ def backend_for(args, parser, settings, prompts):
         except ImportError as exc:
             parser.error(f"Local mode needs its extra dependencies ({exc.name}). Run: uv sync --extra local")
         return Local(Speech(settings.path("models")), prompts, settings.local.model, lmstudio.URL,
-                     settings.path("memory"))
+                     settings.path("memory"), settings.local.reasoning)
 
     from .realtime import Realtime
     key = os.environ.get("OPENAI_API_KEY")

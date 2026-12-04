@@ -91,7 +91,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.lmstudio = str(mock_server.make_url("")).rstrip("/")
         self.prompts = make_prompts(self)
-        self.backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
+        self.backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory, "low")
         self.client = TestClient(TestServer(make_app("robot-secret", self.backend)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -158,7 +158,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 
             first, second = self.requests
             self.assertEqual(first["model"], "lmstudio/test-model-mlx")  # matched from LM Studio's list
-            self.assertEqual(first["reasoning_effort"], "none")
+            self.assertEqual(first["reasoning_effort"], "low")  # from the reasoning setting
             self.assertEqual([t["function"]["name"] for t in first["tools"]], ["show_emotion", "end_conversation", "look"])
             system = first["messages"][0]["content"]
             self.assertTrue(system.startswith("Test prompt\n\n"))
@@ -193,7 +193,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             device, _ = await self.connect([])
             await device.close()
             await self.client.close()  # the old bridge exits
-            restarted = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory)
+            restarted = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory, "low")
             await restarted.start()
             self.addAsyncCleanup(restarted.stop)
             self.assertEqual(await restarted.wake("robot-1"), "robot-1#1")

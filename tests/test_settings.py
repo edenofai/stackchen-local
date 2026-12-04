@@ -52,6 +52,14 @@ class SettingsTest(unittest.TestCase):
                                check=True)
         self.assertEqual(found.stdout.strip(), str(file.resolve()))
 
+    def test_reasoning_defaults_to_low(self):
+        """A settings.json from before the reasoning setting still loads, thinking a little before each reply."""
+        data = json.loads((ROOT / "settings.json").read_text(encoding="utf-8"))
+        del data["local"]["reasoning"]
+        self.assertEqual(config.validate(data).local.reasoning, "low")
+        with self.assertRaises(Invalid):
+            config.validate({**data, "local": {**data["local"], "reasoning": "maximum"}})
+
     def test_bad_files_explain_themselves(self):
         folder = temp_folder(self)
         with self.assertRaisesRegex(SettingsError, "missing"):

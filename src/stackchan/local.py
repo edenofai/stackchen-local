@@ -32,8 +32,9 @@ def loaded(seconds):
 class Local:
     mic_rate = RATE  # the endpointer's rate, which Qwen3-ASR also expects
 
-    def __init__(self, speech, prompts, model, url, memory):
+    def __init__(self, speech, prompts, model, url, memory, reasoning):
         self.speech, self.prompts, self.model, self.url, self.memory_path = speech, prompts, model, url, memory
+        self.reasoning = reasoning
         self.stack = contextlib.AsyncExitStack()
         self.search = None
         self.checked = (float("-inf"), None)  # when Home last asked LM Studio, and the row it made
@@ -42,7 +43,7 @@ class Local:
         # The copy of the model to use. The startup lines, from describe(), say if LM Studio is down or lacks it.
         with contextlib.suppress(ClientError, TimeoutError, ValueError, KeyError):
             self.model = lmstudio.pick(await lmstudio.models(self.url), self.model)
-        self.chat = agent.chat_model(self.url, self.model)
+        self.chat = agent.chat_model(self.url, self.model, self.reasoning)
         self.search = agent.tavily_search()
         self.memory = await self.stack.enter_async_context(AsyncSqliteSaver.from_conn_string(str(self.memory_path)))
         # Per robot: how many conversations it has started, and when it was last connected.

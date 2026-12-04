@@ -8,6 +8,18 @@
           "description": "An LM Studio model. Choose one with tool use, and a vision model for camera questions.",
           "title": "Model",
           "type": "string"
+        },
+        "reasoning": {
+          "default": "low",
+          "description": "How much the model thinks before it replies. With low, Qwen3.8 27B calls its tools when asked, such as to nod, where with none it often only says it did; each reply starts about 2 s later. Higher levels think longer.",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Reasoning",
+          "type": "string"
         }
       },
       "required": [

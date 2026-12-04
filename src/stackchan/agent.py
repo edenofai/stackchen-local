@@ -11,12 +11,12 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 
 
-REASONING_EFFORT = "none"  # spoken replies cannot wait for a hidden chain of thought
 SUMMARY_AFTER, SUMMARY_KEEP = 6000, 20  # summarize past this many tokens, keeping the last messages word for word
 
 
-def chat_model(url, model):
-    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort=REASONING_EFFORT)
+def chat_model(url, model, reasoning):
+    """reasoning is LM Studio's reasoning_effort: none, low, medium or high."""
+    return ChatOpenAI(model=model, base_url=f"{url}/v1", api_key="lm-studio", reasoning_effort=reasoning)
 
 
 def summarizer(model, prompt):

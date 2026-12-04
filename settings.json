@@ -9,7 +9,8 @@
     "voice": "marin"
   },
   "local": {
-    "model": "qwen/qwen3.8-27b"
+    "model": "qwen/qwen3.8-27b",
+    "reasoning": "low"
   },
   "speech": {
     "asr": "mlx-community/Qwen3-ASR-0.6B-8bit",
