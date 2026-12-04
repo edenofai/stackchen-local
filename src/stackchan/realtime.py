@@ -126,7 +126,7 @@ class Conversation:
     async def call_tools(self, response_id, calls):
         """Run a response's calls together, send their results in order, then ask for the reply to them.
 
-        Return whether the reply was asked for. The firmware holds a photo until the head stops moving."""
+        Return whether the reply was asked for. The Saga firmware holds a photo until the head stops moving."""
         def interrupted():
             return response_id == self.cancelled_id
 
@@ -142,7 +142,7 @@ class Conversation:
             await self.api.send_json({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call["call_id"],
                 "output": json.dumps(result, ensure_ascii=False)}})
-        if response_id == self.cancelled_id:
+        if interrupted():
             return False
         await self.api.send_json({"type": "response.create"})
         return True

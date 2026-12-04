@@ -320,7 +320,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                             sse({"content": "A tiny test photo."})]
             await self.say(device, "Look left. What am I holding?")
             await self.reply(device, robot)
-            # Tool calls from one message run together; the firmware holds the photo until the head stops.
+            # Tool calls from one message run together; the Saga firmware holds the photo until the head stops.
             self.assertEqual(sorted(rpc["name"] for rpc in self.rpcs), sorted([HEAD, CAMERA]))
             messages = self.requests[1]["messages"]
             self.assertEqual(messages[-2]["role"], "tool")
@@ -374,6 +374,15 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await self.say(device, "And tomorrow?")
             events, _ = await self.reply(device)
             self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "sad"), ("tts", "sentence_start"),
+                                          ("tts", "stop")])
+
+            # So does one picked alongside the lookup, though the lookup finishes after it.
+            self.replies = [sse({"role": "assistant"}, lookup, call("show_emotion", {"emotion": "happy"}, index=1),
+                                finish="tool_calls"),
+                            sse({"content": "Sunny on Sunday."})]
+            await self.say(device, "And the weekend?")
+            events, _ = await self.reply(device)
+            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "happy"), ("tts", "sentence_start"),
                                           ("tts", "stop")])
             await device.close()
 

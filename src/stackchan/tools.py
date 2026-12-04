@@ -64,6 +64,7 @@ class Toolbox:
         self.photo_taken = False
         self.head_still_at = 0.0  # event loop time when the last head turn has settled
         self.looked_up = False  # a lookup has returned, and its doubtful face waits for the answer to start
+        self.faces = 0  # faces the model has picked, so a lookup can tell if one was picked while it ran
 
     async def speaking(self):
         """Call before playing reply audio: the answer to a lookup clears its doubtful face."""
@@ -185,6 +186,7 @@ class Toolbox:
             args = json.loads(arguments or "{}")
             if name == "show_emotion" and args.get("emotion") in self.FACES:
                 self.looked_up = False  # the model's choice outlasts the lookup's face
+                self.faces += 1
                 await self.device.send("llm", emotion=args["emotion"])
                 return {"sent": args["emotion"]}, None
             if name == "end_conversation":
@@ -195,11 +197,13 @@ class Toolbox:
                 query = args["query"]
                 if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
                     return {"error": "Provide a short, specific search question."}, None
+                faces = self.faces
                 await self.device.send("llm", emotion="doubtful")
                 try:
                     return await self.search(query.strip()), None
                 finally:  # flagged only now, so words said before the lookup still play with the face up
-                    self.looked_up = True
+                    if self.faces == faces:  # a face picked in the same reply, so while it ran, stays up
+                        self.looked_up = True
             if name == "look" and HEAD in self.device.tools:
                 yaw, pitch = args["yaw"], args["pitch"]
                 if (type(yaw) is int and self.YAW[0] <= yaw <= self.YAW[1]

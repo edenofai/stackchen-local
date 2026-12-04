@@ -117,7 +117,7 @@ class Conversation:
         self.system = self.toolbox.instructions(spoken=True)
         self.summary = agent.summarizer(backend.chat, backend.prompts["local/memory-summary"])
         # A conversation lasts until the robot sleeps, so it survives reconnects and bridge restarts. One message's
-        # tool calls run together; the firmware holds a photo until the head stops moving.
+        # tool calls run together; the Saga firmware holds a photo until the head stops moving.
         self.config = {"configurable": {"thread_id": thread}, "recursion_limit": STEPS}
         self.vad = Endpointer()
         self.reply = None
