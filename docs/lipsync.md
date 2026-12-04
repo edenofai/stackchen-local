@@ -22,7 +22,7 @@ AI.AGENT uses a new `saga` skin (`firmware/main/stackchan/avatar/skins/saga/`) i
 
 The emotion bends, shifts and narrows the mouth, scaled by each pose’s mood gain, so a happy OO stays round. Happy lifts the corners 12 px, Sad lowers them 10 px, Angry presses the mouth 6 px narrower, and Sleepy is 12 px narrower and 3 px lower.
 
-The mouth moves on a critically damped spring: 90 s⁻¹ toward a speech pose (87% of the way in 40 ms) and 32 s⁻¹ back to rest. P, B and M snap the lips shut at once, so a closure shows even when it lasts a single pose. The mouth updates every 20 ms and runs 60 ms ahead of the sound, as lips do.
+The mouth uses a critically damped spring with a rate of 90 s⁻¹ toward a speech pose (87% of the way in 40 ms) and 32 s⁻¹ back to rest. P, B and M snap the lips shut on their assigned tick. During voice, the mouth updates every 40 ms. Buffered audio allows up to 60 ms of visual lead.
 
 **Eyes.** The stock eyes in amber, with the stock blink, breath and emotion looks.
 
@@ -32,7 +32,7 @@ The mouth moves on a critically damped spring: 90 s⁻¹ toward a speech pose (8
 
 `Speech.synthesize` in [speech.py](../src/stackchan/speech.py) returns the PCM and its cues together. It runs Kokoro’s pipeline directly (`tts._get_pipeline(voice[0])(text, voice=voice)`), because `generate` throws the timing away. Each result carries its phonemes and one duration per sound, in units of 600 samples (25 ms at 24 kHz), plus one unit count at each end for the silence there. The audio is exactly 600 × the sum of the durations.
 
-Every Kokoro voice gets phonetic shapes, since all languages share one phoneme vocabulary. If the timing ever fails to add up (a library change), that sentence falls back to loudness: SCHWA where the sound is audible, REST where it is not.
+Every Kokoro voice gets phonetic shapes, since all languages share one phoneme vocabulary. If a pipeline result has missing or invalid timing, the bridge keeps its PCM and uses SCHWA for audible slots and REST for quiet slots. Other results in the same sentence keep their phonetic cues.
 
 ## 3. Phonemes to poses
 
@@ -53,24 +53,24 @@ In a negotiated session every downlink audio payload starts with a big-endian 16
 
 ## 5. In the firmware
 
-**Clock** (`stackchan/lipsync/viseme.h`). The speaker task tells a `VisemeClock` about each frame just before writing it to the codec: `start = max(now + 10 ms, end of the previous frame)`. Writes block on a 60 ms DMA ring, so a frame written while another plays starts exactly where that one ends, and after an underrun the next frame re-anchors itself. The clock keeps the last four frames. `ResetDecoder` clears it. Opening, closing or losing the audio channel turns lip-sync off until the next hello.
+**Clock.** The speaker task submits each frame to `VisemeClock` just before writing it to the codec. The estimated playback start is `max(now + 10 ms, end of the previous frame)`. Plain audio such as a chime also advances that time. During an interruption, the decoder discards queued PCM and its poses together. Poses already submitted to the speaker remain valid while their samples drain from the 60 ms I2S DMA ring. A new audio channel negotiates its own packet format.
 
-**Mouth** (`SagaMouth`). Each update asks the clock for the pose 60 ms ahead. The next frame’s poses can arrive after that lead has reached into it; the mouth then holds its pose until they do. With no posed speech playing, it is open (SCHWA) at weight 30 and above and closed otherwise. Because it follows the clock and not the speaking status, it keeps moving through the half second of audio that plays after `tts stop`.
+**Mouth.** The clock schedules the first pose as early as the speaker write allows. After an underrun, a packet carrying CLOSED, EE and OO shows each pose for a full 40 ms before the next can replace it. A packet containing only REST gives the next word room to regain its visual lead. The mouth holds the final pose until the next pose starts or the audio reaches its estimated end. Once the clock has no pose to display, `SagaMouth` uses SCHWA at weight 30 and above and REST otherwise.
 
 The outline is filled into a 112 × 72 8-bit image that LVGL tints amber. It is redrawn only when the pose has moved a quarter pixel, and only the changed rows are sent to the display. The shape tables, spring and fill (`stackchan/lipsync/face.{h,cpp}`) are plain C++ and run in the host tests.
 
-**Update task** (`hal.cpp`). While a voice session is active, the head and the mouth update every 20 ms. The rest of the face keeps the stock 120 ms cadence.
+**Update task.** During voice, the head updates every 20 ms and the mouth every second tick (25 Hz). Every sixth tick, the full-face update includes the mouth and advances the other modifiers at their stock 120 ms cadence.
 
 **Realtime.** The stock `SpeakingModifier` still toggles the mouth’s weight, which the mouth reads as open or closed and eases with the same spring. When lip-sync is negotiated, the modifier is not started.
 
 ## 6. Checks
 
-- `uv run --locked --extra local python -m unittest discover -s tests` covers the pose table against Kokoro’s vocabulary, stress, tone and diphthong timing, the slot rule across slot and frame edges, the `01 35` packet, negotiation in Local and its absence in Realtime, and an interrupted reply.
-- `cmake -S firmware/tests -B build/tests && cmake --build build/tests && ctest --test-dir build/tests` covers the same `01 35` packet, the clock (chained frames, underrun, reset), the pose table, the spring and the fill.
+- `uv run --locked --extra local python -m unittest discover -s tests -v` covers the Kokoro vocabulary, stress, tone and diphthong timing, PCM preservation when a part lacks durations, slot and frame edges, the `01 35` packet, capability negotiation and an interrupted reply.
+- `cmake -S firmware/tests -B build/tests && cmake --build build/tests && ctest --test-dir build/tests` covers the same `01 35` packet, the 25 Hz pose sequence after an underrun, the last vowel through DMA drain, the pose table, the spring and the fill.
 - Before flashing, run `python tools/verify_saga_image.py <image.bin>` as [AGENTS.md](../AGENTS.md) requires.
 
 ## 7. To judge on the robot
 
-- **Picture lead.** `kLeadUs` in `saga.cpp` (60 ms). Raise it if the lips look late, lower it if they look early.
+- **Picture lead.** `kPictureLeadUs` in `viseme.h` sets the maximum visual lead (60 ms). The available PCM and the preceding speech slots determine how much lead the renderer can use.
 - **Output latency.** `kOutputLatencyUs` in `viseme.h` (10 ms) is the time from a codec write to sound after silence.
 - **Mouth size.** The sizes above were approved on a monitor. If the mouth reads large at arm’s length, scale the widths and heights in `kShapes` in `face.cpp`.

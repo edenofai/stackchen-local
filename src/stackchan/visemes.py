@@ -29,9 +29,14 @@ def spans(phonemes, durations, vocab, samples):
     """Return a (pose, samples) run for each sound in one Kokoro result, in order and covering all its audio.
 
     Kokoro drops the symbols its vocabulary lacks, then predicts a duration for each one left and for the
-    silence at either end. Returns None if the durations do not account for every symbol and every sample."""
+    silence at either end. Returns None if timing is missing or does not account for the audio."""
+    if hasattr(durations, "tolist"):
+        durations = durations.tolist()
+    if not isinstance(phonemes, str) or not isinstance(durations, (list, tuple)):
+        return None
     symbols = [symbol for symbol in phonemes if symbol in vocab]
-    if len(durations) != len(symbols) + 2 or sum(durations) * UNIT != samples:
+    if (len(durations) != len(symbols) + 2 or any(type(n) is not int or n <= 0 for n in durations)
+            or sum(durations) * UNIT != samples):
         return None
     runs, stress = [[REST, durations[0] * UNIT]], 0
     for symbol, units in zip(symbols, durations[1:-1]):

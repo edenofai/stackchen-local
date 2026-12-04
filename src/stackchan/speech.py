@@ -97,11 +97,13 @@ class Speech:
             # tts.generate() runs this same pipeline but drops the durations lip-sync needs.
             for part in self.tts._get_pipeline(voice[0])(text, voice=voice):
                 sound = np.clip(np.asarray(part.audio[0], np.float32), -1, 1)
-                timed = visemes.spans(part.phonemes, np.asarray(part.pred_dur).tolist(), self.tts.vocab, len(sound))
+                timed = visemes.spans(getattr(part, "phonemes", None), getattr(part, "pred_dur", None),
+                                      self.tts.vocab, len(sound))
                 if timed is None:
-                    logging.warning("Kokoro's timing for %r does not add up; moving the mouth by volume", text)
+                    logging.warning("Kokoro timing unavailable for %r; moving the mouth by volume", text)
+                    timed = loudness(sound)
                 audio.append(sound)
-                cues += timed or loudness(sound)
+                cues.extend(timed)
                 mx.clear_cache()
         except Exception:  # one unpronounceable sentence must not end the reply
             logging.exception("Kokoro could not voice %r", text)

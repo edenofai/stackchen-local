@@ -138,7 +138,7 @@ index b43b893..2ae9312 100644
          }
 
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
-index 3ca8a14..7ff549b 100644
+index 3ca8a14..3bf7770 100644
 --- a/firmware/main/hal/hal.cpp
 +++ b/firmware/main/hal/hal.cpp
 @@ -145,18 +145,31 @@ void Hal::xiaozhi_board_init()
@@ -168,8 +168,8 @@ index 3ca8a14..7ff549b 100644
 +        if (voice_active && ++active_tick < active_ui_ticks) {
 +            LvglLockGuard lock;
 +            GetStackChan().motion().update();
-+            if (GetStackChan().hasAvatar()) {
-+                GetStackChan().avatar().mouth()._update();  // lip-sync follows the speaker every tick
++            if (active_tick % 2 == 0 && GetStackChan().hasAvatar()) {
++                GetStackChan().avatar().mouth()._update();  // ticks 2 and 4; the full update covers tick 6
 +            }
 +            continue;
          }
@@ -321,10 +321,10 @@ index 0000000..9353301
 +endif()
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.cpp b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 new file mode 100644
-index 0000000..396df75
+index 0000000..ff7455b
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,352 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -365,7 +365,6 @@ index 0000000..396df75
 +constexpr int kMouthLeft = 104, kMouthTop = 116, kMouthWidth = 112, kMouthHeight = 72;
 +constexpr Point kMouthCentre = {56, 30};  // (160, 146) on the face
 +
-+constexpr int64_t kLeadUs = 60'000;  // lips move this far ahead of the sound
 +constexpr int kOpenWeight = 30;      // without poses, a mouth this heavy is open
 +constexpr float kMaxTilt  = 10;
 +
@@ -654,19 +653,15 @@ index 0000000..396df75
 +    const float seconds = std::clamp((now - _stepped_us) / 1e6f, 0.0f, 0.1f);
 +    _stepped_us         = now;
 +
-+    // Follow the speaker, a little ahead of it. The next frame's poses can arrive after the lead has reached
-+    // into it; the mouth then keeps its pose until they do. With no posed speech playing, it is open or shut.
-+    Viseme heard;
-+    if (Visemes().At(now + kLeadUs, heard)) {
-+        _viseme = heard;
-+    } else if (!Visemes().At(now, heard)) {
-+        _viseme = getWeight() >= kOpenWeight ? Viseme::Schwa : Viseme::Rest;
++    Viseme viseme;
++    if (!Visemes().At(now, viseme)) {
++        viseme = getWeight() >= kOpenWeight ? Viseme::Schwa : Viseme::Rest;
 +    }
 +
-+    MouthPose goal = MouthGoal(_viseme, _mood);
++    MouthPose goal = MouthGoal(viseme, _mood);
 +    goal.tilt += _tilt;
-+    const float rate = _viseme == Viseme::Rest ? MouthMotion::kRest : MouthMotion::kSpeech;
-+    const MouthPose& pose = _motion.step(goal, rate, _viseme == Viseme::Closed, seconds);
++    const float rate = viseme == Viseme::Rest ? MouthMotion::kRest : MouthMotion::kSpeech;
++    const MouthPose& pose = _motion.step(goal, rate, viseme == Viseme::Closed, seconds);
 +    if (Moved(pose, _drawn)) {
 +        draw(pose);
 +    }
@@ -684,10 +679,10 @@ index 0000000..396df75
 +}
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.h b/firmware/main/stackchan/avatar/skins/saga/saga.h
 new file mode 100644
-index 0000000..ef93a29
+index 0000000..f382a8e
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.h
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,103 @@
 +/*
 + * Saga's face for AI.AGENT: honey-amber eyes, a mouth that shapes each sound as the speaker plays it, and a
 + * Thinking look with the eyes up and aside under two brows.
@@ -782,7 +777,6 @@ index 0000000..ef93a29
 +
 +    SagaLayer _layer;
 +    lipsync::Mood _mood     = lipsync::Mood::Neutral;
-+    lipsync::Viseme _viseme = lipsync::Viseme::Rest;
 +    lipsync::MouthMotion _motion;
 +    lipsync::MouthPose _drawn{};
 +    lipsync::Box _box{};
@@ -1044,10 +1038,10 @@ index 0000000..20f7970
 +}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/lipsync/viseme.h b/firmware/main/stackchan/lipsync/viseme.h
 new file mode 100644
-index 0000000..09bbe2e
+index 0000000..5b56a1c
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/viseme.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,99 @@
 +/*
 + * Saga lip-sync: the mouth poses that arrive with speech audio, and when each one is heard.
 + * Plain C++ with no ESP-IDF or LVGL, so the host tests cover it.
@@ -1055,6 +1049,7 @@ index 0000000..09bbe2e
 + * SPDX-License-Identifier: MIT
 + */
 +#pragma once
++#include <algorithm>
 +#include <array>
 +#include <atomic>
 +#include <cstddef>
@@ -1082,14 +1077,12 @@ index 0000000..09bbe2e
 +    return true;
 +}
 +
-+// Tells the face which pose the speaker is sounding right now.
-+//
-+// The speaker task reports each frame as it starts writing it. Writes block on a 60 ms DMA ring, so a frame
-+// written while the one before is still playing starts exactly where that one ends. After a gap the ring is
-+// empty, and a frame starts within one 10 ms DMA buffer of being written.
++// Only the speaker task publishes frames, as it starts writing PCM to the codec. Their poses expire
++// at the estimated speaker time even if the decoder resets while the final samples are still in DMA.
 +class VisemeClock {
 +public:
 +    static constexpr int64_t kOutputLatencyUs = 10'000;
++    static constexpr int64_t kPictureLeadUs = 60'000;
 +
 +    // Whether the server sends poses with this session's audio.
 +    void SetEnabled(bool enabled) { enabled_ = enabled; }
@@ -1098,28 +1091,30 @@ index 0000000..09bbe2e
 +    // The speaker task is about to write a frame lasting duration_us that came with these poses.
 +    void Play(uint16_t visemes, int64_t duration_us, int64_t now_us)
 +    {
-+        if (visemes == kNoVisemes || duration_us <= 0) return;
++        if (duration_us <= 0) return;
 +        std::lock_guard lock(mutex_);
-+        const int64_t start_us = now_us + kOutputLatencyUs > end_us_ ? now_us + kOutputLatencyUs : end_us_;
++        const int64_t start_us = std::max(now_us + kOutputLatencyUs, end_us_);
 +        end_us_ = start_us + duration_us;
-+        frames_[next_++ % frames_.size()] = {start_us, end_us_, visemes};
++        if (visemes == kNoVisemes) return;  // Plain PCM takes speaker time too.
++
++        auto& previous = frames_[latest_];
++        int64_t show_us = std::max(now_us, start_us - kPictureLeadUs);
++        if (previous.visemes != 0) {
++            // Give all three speech slots their full duration. A frame of REST can absorb a change in lead.
++            show_us = std::max(show_us, previous.show_us + previous.duration_us);
++        }
++        previous.until_us = std::min(previous.until_us, show_us);
++        latest_ = (latest_ + 1) % frames_.size();
++        frames_[latest_] = {show_us, duration_us, end_us_, visemes};
 +    }
 +
-+    // Queued audio was discarded.
-+    void Reset()
-+    {
-+        std::lock_guard lock(mutex_);
-+        frames_ = {};
-+        end_us_ = 0;
-+    }
-+
-+    // The pose sounding at time_us. False when no speech with poses is playing then.
++    // The pose to draw on this UI tick. Hold the last slot until its audio ends or the next pose begins.
 +    bool At(int64_t time_us, Viseme& pose) const
 +    {
 +        std::lock_guard lock(mutex_);
 +        for (const auto& frame : frames_) {
-+            if (time_us >= frame.start_us && time_us < frame.end_us) {
-+                const auto third = (time_us - frame.start_us) * 3 / (frame.end_us - frame.start_us);
++            if (time_us >= frame.show_us && time_us < frame.until_us) {
++                const auto third = std::min<int64_t>(2, (time_us - frame.show_us) * 3 / frame.duration_us);
 +                pose = static_cast<Viseme>(frame.visemes >> (8 - 4 * third) & 0xF);
 +                return true;
 +            }
@@ -1129,12 +1124,12 @@ index 0000000..09bbe2e
 +
 +private:
 +    struct Frame {
-+        int64_t start_us = 0, end_us = 0;
++        int64_t show_us = 0, duration_us = 0, until_us = 0;
 +        uint16_t visemes = 0;
 +    };
 +    mutable std::mutex mutex_;
 +    std::array<Frame, 4> frames_{};  // the frame playing, and the one or two written behind it
-+    size_t next_ = 0;
++    size_t latest_ = 0;
 +    int64_t end_us_ = 0;
 +    std::atomic<bool> enabled_{false};
 +};
@@ -1468,7 +1463,7 @@ index f621c64..09ec61d 100644
 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..2de2e37 100644
+index 1bad4f5..5a1eef5 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
@@ -1552,12 +1547,12 @@ index 1bad4f5..2de2e37 100644
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -98,8 +124,76 @@ index f2b9a00..68f01d1 100644
+@@ -98,8 +124,68 @@ index f2b9a00..68f01d1 100644
       void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
 +diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-+index 7f7582b..5732d74 100644
++index 7f7582b..65d7aaf 100644
 +--- a/main/audio/audio_service.cc
 ++++ b/main/audio/audio_service.cc
 +@@ -1,6 +1,7 @@
@@ -1604,14 +1599,6 @@ index 1bad4f5..2de2e37 100644
 +
 +             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
 +             bool decoded = false;
-+@@ -809,6 +815,7 @@ void AudioService::ResetDecoder() {
-+         audio_decode_queue_.clear();
-+         audio_playback_queue_.clear();
-+         audio_testing_queue_.clear();
-++        stackchan::lipsync::Visemes().Reset();
-+         notify_drained = MarkPlaybackDrainedLocked();
-+         audio_queue_cv_.notify_all();
-+     }
 +diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
 +index f8b510f..aedf3df 100644
 +--- a/main/audio/audio_service.h
@@ -1630,7 +1617,7 @@ index 1bad4f5..2de2e37 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +204,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +196,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -1682,7 +1669,7 @@ index 1bad4f5..2de2e37 100644
           return false;
       }
   
-@@ -151,7 +247,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +239,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -1691,7 +1678,7 @@ index 1bad4f5..2de2e37 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +256,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +248,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -1700,7 +1687,7 @@ index 1bad4f5..2de2e37 100644
           }
       }
   
-@@ -170,9 +266,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +258,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -1735,7 +1722,7 @@ index 1bad4f5..2de2e37 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +298,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +290,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -1753,7 +1740,7 @@ index 1bad4f5..2de2e37 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +323,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +315,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -1788,7 +1775,7 @@ index 1bad4f5..2de2e37 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +361,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +353,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -1917,7 +1904,7 @@ index 1bad4f5..2de2e37 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +414,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +406,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -1989,7 +1976,7 @@ index 1bad4f5..2de2e37 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +493,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +485,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -1998,7 +1985,7 @@ index 1bad4f5..2de2e37 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +510,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +502,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
@@ -2043,7 +2030,7 @@ index 1bad4f5..2de2e37 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +551,14 @@ index f36d26a..0f3f383 100644
+@@ -402,6 +543,14 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -2058,7 +2045,7 @@ index 1bad4f5..2de2e37 100644
  diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
  index 9d1ff25..a94807f 100644
  --- a/main/boards/common/i2c_device.cc
-@@ -598,3 +755,137 @@ index eda3fd7..ce17ee5 100644
+@@ -598,3 +747,137 @@ index eda3fd7..ce17ee5 100644
       bool has_serial_number_ = false;
       bool has_activation_challenge_ = false;
       std::string current_version_;
@@ -2552,10 +2539,10 @@ index 0000000..484fc6e
 +}
 diff --git a/firmware/tests/lipsync_test.cpp b/firmware/tests/lipsync_test.cpp
 new file mode 100644
-index 0000000..6e334cc
+index 0000000..40204d1
 --- /dev/null
 +++ b/firmware/tests/lipsync_test.cpp
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,262 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -2618,30 +2605,30 @@ index 0000000..6e334cc
 +    VisemeClock clock;
 +    expect(!clock.enabled(), "off until the server asks");
 +
-+    // Into silence: heard once the first DMA buffer has gone out.
-+    const int64_t first = 1'000'000 + kLatency;
-+    clock.Play(0x0135, kFrame, 1'000'000);
++    const int64_t first = 1'000'000;
++    clock.Play(0x0135, kFrame, first);
 +    expectSilent(clock, first - 1, "before the first frame");
 +    expectPose(clock, first, Viseme::Closed, "first third");
 +    expectPose(clock, first + kThird, Viseme::EE, "second third");
 +    expectPose(clock, first + 2 * kThird, Viseme::OO, "last third");
-+    expectPose(clock, first + kFrame - 1, Viseme::OO, "end of the frame");
-+    expectSilent(clock, first + kFrame, "after the only frame");
++    expectPose(clock, first + kFrame + kLatency - 1, Viseme::OO, "last samples still in DMA");
++    expectSilent(clock, first + kFrame + kLatency, "after the only frame");
 +
 +    // Written while the first is still playing: it starts where the first ends.
 +    clock.Play(0x0467, kFrame, 1'060'000);
++    expectPose(clock, first + kFrame - 1, Viseme::OO, "early write preserves the preceding slot");
 +    expectPose(clock, first + kFrame, Viseme::AH, "frames chain");
-+    expectPose(clock, first + 2 * kFrame - 1, Viseme::Schwa, "end of the chained frame");
++    expectPose(clock, first + 2 * kFrame + kLatency - 1, Viseme::Schwa, "end of the chained frame");
 +
-+    // After an underrun the next frame starts afresh.
-+    clock.Play(0x0888, kFrame, 2'000'000);
-+    expectSilent(clock, 2'000'000, "the gap is silent");
-+    expectPose(clock, 2'000'000 + kLatency, Viseme::OH, "after an underrun");
-+
-+    // Audio without poses says nothing, and does not hide what is playing.
-+    clock.Play(kNoVisemes, kFrame, 2'050'000);
-+    expectPose(clock, 2'000'000 + kLatency + kThird, Viseme::OH, "plain audio");
-+    expectSilent(clock, 2'000'000 + kLatency + kFrame, "plain audio has no poses");
++    // After an underrun all three poses are visible for every phase of the 25 Hz UI tick.
++    const int64_t restart = 2'000'000;
++    clock.Play(0x0135, kFrame, restart);
++    expectSilent(clock, restart - 1, "the gap is silent");
++    for (int64_t phase : {0, 10'000, 20'000, 39'999}) {
++        expectPose(clock, restart + phase, Viseme::Closed, "first closure after underrun");
++        expectPose(clock, restart + phase + kThird, Viseme::EE, "second slot after underrun");
++        expectPose(clock, restart + phase + 2 * kThird, Viseme::OO, "third slot after underrun");
++    }
 +
 +    // A long reply: the frame playing is always there.
 +    int64_t now = 3'000'000;
@@ -2650,10 +2637,34 @@ index 0000000..6e334cc
 +        expectPose(clock, 3'000'000 + kLatency + i * kFrame, i % 2 ? Viseme::EE : Viseme::OO, "long reply");
 +    }
 +
-+    clock.Reset();
-+    expectSilent(clock, 3'000'000 + kLatency + 19 * kFrame, "reset forgets queued audio");
-+    clock.Play(0x0111, kFrame, now);
-+    expectPose(clock, now + kLatency, Viseme::Closed, "reset starts afresh");
++}
++
++void testPlaybackTail()
++{
++    VisemeClock clock;
++    constexpr int64_t first = 1'000'000, frame = 120'000;
++    clock.SetEnabled(true);
++    clock.Play(0x0000, frame, first);
++    clock.Play(0x0135, frame, first + 60'000);  // the speaker still has the first frame in DMA
++    const auto start = first + frame + VisemeClock::kOutputLatencyUs;
++    const auto show = start - VisemeClock::kPictureLeadUs;
++    expectPose(clock, show - 1, Viseme::Rest, "buffered rest before speech");
++    expectPose(clock, show, Viseme::Closed, "buffered speech gets the full picture lead");
++
++    // Listening can resume and queue a plain chime while the final vowel is still audible.
++    clock.SetEnabled(false);
++    for (int i = 0; i < 6; ++i) {
++        clock.Play(kNoVisemes, 10'000, start + 60'000 + i * 10'000);
++    }
++    expectPose(clock, start + frame - 1, Viseme::OO, "committed tail survives the end of speech");
++    expectSilent(clock, start + frame, "pose expires with the last sample");
++
++    clock.SetEnabled(true);
++    clock.Play(0x0135, frame, start + frame + 10'000);
++    expectSilent(clock, start + frame + 9'999, "no pose before the next write");
++    expectPose(clock, start + frame + 10'000, Viseme::Closed, "next utterance starts with its closure");
++    expectPose(clock, start + 2 * frame + 60'000 - 1, Viseme::OO, "plain PCM counts toward the speaker clock");
++    expectSilent(clock, start + 2 * frame + 60'000, "next utterance expires on time");
 +}
 +
 +void testGoals()
@@ -2787,6 +2798,7 @@ index 0000000..6e334cc
 +{
 +    testParse();
 +    testClock();
++    testPlaybackTail();
 +    testGoals();
 +    testMotion();
 +    testFill();

@@ -1,12 +1,15 @@
 import json
 import struct
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
+import numpy as np
 import opuslib_next as opus
 
 from stackchan.audio import Audio, FRAME_BYTES, RATE, SAMPLES
 from stackchan.device import Device
+from stackchan.speech import Speech
 from stackchan.visemes import (AFTER, AH, BEFORE, CLOSED, EE, GLIDES, NARROW, OO, REST, SCHWA, SLOT, SOUNDS, UNIT,
                                frame, spans)
 from support import ROOT
@@ -53,12 +56,37 @@ class SpansTest(unittest.TestCase):
         phonemes, durations = PEEKABOO
         self.assertIsNone(spans(phonemes, durations[:-1], VOCAB, sum(durations) * UNIT))
         self.assertIsNone(spans(phonemes, durations, VOCAB, sum(durations) * UNIT + 1))
+        for malformed in (None, 3, [[1, 1, 1]], [1.0, 1.0, 1.0], [3, -1, 1]):
+            with self.subTest(durations=malformed):
+                self.assertIsNone(spans("p", malformed, VOCAB, 3 * UNIT))
 
     def test_every_symbol_kokoro_can_speak_has_a_pose(self):
         config = ROOT / "models/Kokoro-82M-bf16/config.json"
         if not config.exists():
             self.skipTest("Kokoro has not been downloaded")
         self.assertEqual(set(json.loads(config.read_text(encoding="utf-8"))["vocab"]), VOCAB)
+
+
+class SynthesisTest(unittest.TestCase):
+    def test_missing_timing_preserves_pcm_and_other_parts_phonemes(self):
+        voiced = np.full((1, 3 * UNIT), 0.25, dtype=np.float32)
+        gap = np.zeros((1, 2 * SLOT), dtype=np.float32)
+        gap[0, SLOT:] = -0.5
+        parts = [SimpleNamespace(audio=voiced, phonemes="p", pred_dur=np.array([1, 1, 1])),
+                 SimpleNamespace(audio=gap, phonemes="i", pred_dur=None),
+                 SimpleNamespace(audio=voiced, phonemes="i", pred_dur=np.array([1, 1, 1]))]
+        speech = Speech(ROOT)
+        self.addCleanup(speech.pool.shutdown)
+        speech.tts = mock.Mock(vocab=VOCAB)
+        speech.tts._get_pipeline.return_value.return_value = parts
+        mlx = SimpleNamespace(core=mock.Mock())
+        with mock.patch.dict("sys.modules", {"mlx": mlx, "mlx.core": mlx.core}), self.assertLogs(level="WARNING"):
+            pcm, cues = speech._synthesize("Peekaboo!", "english")
+        expected = np.concatenate([part.audio[0] for part in parts])
+        self.assertEqual(pcm, (expected * 32767).astype("<i2").tobytes())
+        self.assertEqual(cues, [(REST, UNIT), (CLOSED, UNIT), (REST, UNIT),
+                                (REST, SLOT), (SCHWA, SLOT),
+                                (REST, UNIT), (EE, UNIT), (REST, UNIT)])
 
 
 class FrameTest(unittest.TestCase):
