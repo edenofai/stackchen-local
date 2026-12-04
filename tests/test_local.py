@@ -346,12 +346,17 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_goodbye_ends_the_session(self):
         async with asyncio.timeout(10):
-            device, _ = await self.connect([])
+            device, _ = await self.connect([HEAD])
             self.replies = [sse({"role": "assistant"}, call("end_conversation", {}), finish="tool_calls"),
                             sse({"content": "Good night!"})]
             with mock.patch("stackchan.device.GOODBYE", 0.2):
                 await self.say(device, "Go to sleep.")
                 await self.reply(device)
+                center = (await device.receive_json())["payload"]
+                self.assertEqual((center["method"], center["params"]),
+                                 ("tools/call", {"name": HEAD, "arguments": {"yaw": 0, "pitch": 0}}))
+                await device.send_json({"type": "mcp", "payload": {"id": center["id"], "result": {
+                    "content": [{"type": "text", "text": "true"}]}}})
                 # Only a closed session lets the robot go idle and, later, sleep.
                 self.assertEqual((await device.receive()).type, WSMsgType.CLOSE)
             self.assertEqual(self.speech.spoken, [("Good night!", "english")])

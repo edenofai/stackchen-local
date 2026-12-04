@@ -69,11 +69,11 @@ uv run --locked --env-file .env stackchan
 | Say | What happens |
 | --- | --- |
 | “Smile, look left, and say hello.” | StackChan changes expression, turns its head, and speaks. |
-| “Nod.” | `nod` tilts the head 8° and back three times. StackChan keeps talking while it moves. |
-| “Shake your head.” | `shake_head` turns the head up to 8° to each side three times, then returns to its starting angle. |
+| “Nod.” | `nod` tilts the head 8° and back twice. StackChan keeps talking while it moves. |
+| “Shake your head.” | `shake_head` turns the head up to 8° to each side twice, then returns to its starting angle. |
 | “What am I holding?” | StackChan takes one photo for the active model. The bridge handles the JPEG in memory. |
 | “What’s the weather in New York?” | With web search enabled, StackChan looks it up and names a source. |
-| “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
+| “Good night, StackChan.” | StackChan says goodbye, turns to face forward, and closes the session. It faces forward again when it falls asleep. Two minutes of silence also ends the session. |
 
 StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
 

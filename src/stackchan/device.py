@@ -9,6 +9,7 @@ from aiohttp import WSMsgType
 
 from .audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from .camera import Camera
+from .tools import HEAD
 
 
 # The firmware leaves listening, and can later sleep, only once the server closes the session. XiaoZhi's own
@@ -53,8 +54,18 @@ class Device:
     async def hang_up_when_quiet(self):
         """Close the session after the goodbye, or once nobody has spoken for IDLE seconds."""
         loop = asyncio.get_running_loop()
-        while self.speaking or loop.time() - self.active_at < (GOODBYE if self.goodbye else IDLE):
-            await asyncio.sleep(0.5)
+        while True:
+            while self.speaking or loop.time() - self.active_at < (GOODBYE if self.goodbye else IDLE):
+                await asyncio.sleep(0.5)
+            if not self.goodbye or HEAD not in self.tools:
+                break
+            quiet_since = self.active_at
+            try:
+                await self.read(HEAD, yaw=0, pitch=0)
+            except Exception as exc:  # A failed or missing servo reply must still allow sleep.
+                logging.warning("Could not center the head after goodbye: %r", exc)
+            if not self.speaking and self.active_at == quiet_since:
+                break
         logging.info("Ending the conversation %s", "after goodbye" if self.goodbye else f"after {IDLE} s of quiet")
         await self.ws.close()
 

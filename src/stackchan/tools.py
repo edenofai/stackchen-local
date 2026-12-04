@@ -92,8 +92,8 @@ class Toolbox:
             }))
         # Saying when to call each gesture took the local model from about two in three requested gestures to
         # over nine in ten; without it, a sassy reply often claims the gesture instead of making it.
-        for name, description in (("nod", "Nod yes three times. Call this whenever the user asks you to nod."),
-                                  ("shake_head", "Shake your head no three times. Call this whenever the user asks "
+        for name, description in (("nod", "Nod yes twice. Call this whenever the user asks you to nod."),
+                                  ("shake_head", "Shake your head no twice. Call this whenever the user asks "
                                                  "you to shake your head.")):
             if NATIVE_GESTURES[name] in native_tools:
                 tools.append(spec(name, description, {}))

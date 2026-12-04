@@ -39,7 +39,7 @@ index 4cd3497..7dd84b2 100644
 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..e2595a6 100644
+index b43b893..82fd30a 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
 @@ -4,6 +4,7 @@
@@ -59,7 +59,17 @@ index b43b893..e2595a6 100644
          ESP_LOGE("Display", "Failed to lock display");
      }
  }
-@@ -467,7 +468,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
+@@ -363,6 +364,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+         // Return to default pose
+         auto& motion = GetStackChan().motion();
+         motion.pitchServo().moveWithSpeed(0, 80);
++        if (hal_bridge::is_xiaozhi_idle()) {
++            motion.yawServo().moveWithSpeed(0, 80);
++        }
+
+     } else if (strcmp(emotion, "doubtful") == 0) {
+         avatar.setEmotion(Emotion::Doubt);
+@@ -467,7 +471,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
@@ -68,7 +78,7 @@ index b43b893..e2595a6 100644
  bool hal_bridge::is_xiaozhi_ready()
  {
      return _is_xiaozhi_ready;
-@@ -492,6 +493,7 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -492,6 +496,7 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      DisplayLockGuard lock(this);
 
@@ -76,7 +86,7 @@ index b43b893..e2595a6 100644
      bool is_idle      = false;
      bool is_listening = false;
 
-@@ -508,6 +510,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -508,6 +513,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
          _is_xiaozhi_ready = true;
@@ -136,7 +146,7 @@ index 3ca8a14..5791cf3 100644
      motion.setAutoTorqueReleaseEnabled(true);
 
 diff --git a/firmware/main/hal/hal_mcp.cpp b/firmware/main/hal/hal_mcp.cpp
-index 0d73851..e39bd97 100644
+index 0d73851..0753760 100644
 --- a/firmware/main/hal/hal_mcp.cpp
 +++ b/firmware/main/hal/hal_mcp.cpp
 @@ -8,6 +8,7 @@
@@ -173,8 +183,8 @@ index 0d73851..e39bd97 100644
 +                return fmt::format(R"({{"state":"{}"}})", state);
 +            });
 +    };
-+    add_gesture("self.robot.nod", "Nod three times. Use one ID for start, status and cancel.", true);
-+    add_gesture("self.robot.shake_head", "Shake three times. Use one ID for start, status and cancel.", false);
++    add_gesture("self.robot.nod", "Nod twice. Use one ID for start, status and cancel.", true);
++    add_gesture("self.robot.shake_head", "Shake twice. Use one ID for start, status and cancel.", false);
 +
      mclog::tagInfo(_tag, "add robot.set_led_color tool");
      mcp_server.AddTool(
@@ -272,7 +282,7 @@ index 871d69f..d2093b3 100644
      std::unique_ptr<Servo> _pitch_servo;
      bool _is_modify_locked = false;
 diff --git a/firmware/main/stackchan/motion/servo.cpp b/firmware/main/stackchan/motion/servo.cpp
-index cfbefe0..2347edc 100644
+index cfbefe0..6c85c09 100644
 --- a/firmware/main/stackchan/motion/servo.cpp
 +++ b/firmware/main/stackchan/motion/servo.cpp
 @@ -5,6 +5,8 @@
@@ -363,7 +373,7 @@ index cfbefe0..2347edc 100644
 +    auto append = [this](int angle) {
 +        if (angle != _waypoints[_waypoint_count - 1]) _waypoints[_waypoint_count++] = angle;
 +    };
-+    for (int repeat = 0; repeat < 3; ++repeat) {
++    for (int repeat = 0; repeat < kGestureRepeats; ++repeat) {
 +        append(first);
 +        append(second);
 +    }
@@ -466,7 +476,7 @@ index cfbefe0..2347edc 100644
  {
      speed = uitk::clamp(speed, 0, 1000);
 diff --git a/firmware/main/stackchan/motion/servo.h b/firmware/main/stackchan/motion/servo.h
-index f621c64..533a433 100644
+index f621c64..09ec61d 100644
 --- a/firmware/main/stackchan/motion/servo.h
 +++ b/firmware/main/stackchan/motion/servo.h
 @@ -7,6 +7,9 @@
@@ -495,7 +505,7 @@ index f621c64..533a433 100644
      /**
       * @brief Move to angle
       *
-@@ -178,7 +190,24 @@ protected:
+@@ -178,7 +190,25 @@ protected:
      void apply_default_spring_options();
      void update_angle_anim_target(int angle);
      void stop_motion_at_angle(int angle);
@@ -506,7 +516,8 @@ index f621c64..533a433 100644
 +    bool _externally_clocked = false;
 +    int _gesture_id = 0;
 +    std::string_view _gesture_state = "unknown";
-+    std::array<int, 8> _waypoints{};  // Starting pose and up to seven stroke endpoints.
++    static constexpr int kGestureRepeats = 2;
++    std::array<int, 2 * kGestureRepeats + 2> _waypoints{};  // Start, two endpoints per cycle, return.
 +    unsigned _waypoint_count = 0;
 +    unsigned _stroke = 0;
 +    unsigned _frame = 0;
@@ -1078,7 +1089,7 @@ index df2ecb5..bfda260 100644
 +endif()
 diff --git a/firmware/tests/head_gesture_test.cpp b/firmware/tests/head_gesture_test.cpp
 new file mode 100644
-index 0000000..077fbe2
+index 0000000..cd5772f
 --- /dev/null
 +++ b/firmware/tests/head_gesture_test.cpp
 @@ -0,0 +1,297 @@
@@ -1233,7 +1244,7 @@ index 0000000..077fbe2
 +
 +    TestServo home(50, 30, 870);
 +    home.startGesture(2, true);
-+    for (int i = 0; i < 120; ++i) home.tick();
++    for (int i = 0; i < 80; ++i) home.tick();
 +    home.measured = 80;
 +    home.tick();
 +    home.tick();
@@ -1270,7 +1281,7 @@ index 0000000..077fbe2
 +    for (bool cancel : {false, true}) {
 +        TestServo servo(50, 30, 870);
 +        servo.startGesture(3, true);
-+        for (int i = 0; i < (cancel ? 12 : 121); ++i) {
++        for (int i = 0; i < (cancel ? 12 : 81); ++i) {
 +            servo.tick();
 +            check(servo.torque, "torque stays on during the gesture");
 +        }
@@ -1332,11 +1343,11 @@ index 0000000..077fbe2
 +int main()
 +{
 +    still_photo();
-+    sweep(true, 30, {130, 50, 130, 50, 130, 50});
-+    sweep(true, 850, {770, 850, 770, 850, 770, 850});
-+    sweep(false, 0, {-80, 80, -80, 80, -80, 80, 0});
-+    sweep(false, -1280, {-1200, -1280, -1200, -1280, -1200, -1280});
-+    sweep(false, 1280, {1200, 1280, 1200, 1280, 1200, 1280});
++    sweep(true, 30, {130, 50, 130, 50});
++    sweep(true, 850, {770, 850, 770, 850});
++    sweep(false, 0, {-80, 80, -80, 80, 0});
++    sweep(false, -1280, {-1200, -1280, -1200, -1280});
++    sweep(false, 1280, {1200, 1280, 1200, 1280});
 +    endpoint_feedback();
 +    loaded_strokes();
 +    torque_release();
