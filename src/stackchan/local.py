@@ -167,12 +167,12 @@ class Conversation:
             voiced = asyncio.Queue()
             writer = asyncio.create_task(self.think(text, language, voiced))
             try:
-                first = True
+                spoken = []
                 while (item := await voiced.get()) is not None:
                     sentence, pcm = item
-                    if first:
+                    if not spoken:
                         logging.info("First audio %.2fs after speech ended", time.perf_counter() - heard_at)
-                        first = False
+                    spoken.append(sentence)
                     await self.toolbox.speaking()
                     await self.device.send("tts", state="sentence_start", text=sentence)
                     await self.device.play(pcm)
@@ -181,6 +181,8 @@ class Conversation:
                 writer.cancel()
                 await asyncio.gather(writer, return_exceptions=True)
             await self.device.play(b"", flush=True)
+            if spoken:
+                logging.info("Replied: %s", " ".join(spoken))
             await self.device.stop()
         except (APIError, ClientError, ConnectionError, TimeoutError) as exc:
             logging.warning("LM Studio request failed: %s", str(exc) or type(exc).__name__)

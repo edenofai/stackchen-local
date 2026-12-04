@@ -2,6 +2,7 @@ import asyncio
 import base64
 import itertools
 import json
+import logging
 import os
 import struct
 import tempfile
@@ -15,15 +16,18 @@ from yarl import URL
 import opuslib_next as opus
 
 from stackchan import agent, lmstudio, tools
+from stackchan.admin import Admin
 from stackchan.audio import FRAME_BYTES
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
+from stackchan.settings import SettingsFile
 from stackchan.speech import kokoro_voice
+from stackchan.status import Log
 from stackchan.tools import HEAD, NATIVE_GESTURES
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
-from support import make_prompts
+from support import copy_settings, make_prompts
 
 
 class FakeSpeech:
@@ -91,8 +95,10 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.lmstudio = str(mock_server.make_url("")).rstrip("/")
         self.prompts = make_prompts(self)
+        self.log = Log()
         self.backend = Local(self.speech, self.prompts, "test-model", self.lmstudio, self.memory, "low")
-        self.client = TestClient(TestServer(make_app("robot-secret", self.backend)))
+        admin = Admin(self.prompts, SettingsFile(copy_settings(self)), self.lmstudio, log=self.log)
+        self.client = TestClient(TestServer(make_app("robot-secret", self.backend, admin)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -474,6 +480,27 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(device.receive(), 0.4)
             await device.close()
+
+    async def test_replies_appear_in_admin_log(self):
+        async with asyncio.timeout(10):
+            with self.assertLogs(level="INFO"):
+                logging.getLogger().addHandler(self.log)
+                device, _ = await self.connect([HEAD])
+                self.replies = [
+                    sse({"role": "assistant", "content": "Hi there!"}, call("show_emotion", {"emotion": "happy"}),
+                        finish="tool_calls"),
+                    sse({"content": "I smiled "}, {"content": "at you."}),
+                ]
+                await self.say(device, "Hello!")
+                await self.reply(device)
+                await device.close()
+
+            response = await self.client.get("/admin/api/status", headers={"Authorization": "Bearer robot-secret"})
+            self.assertEqual(response.status, 200)
+            lines = [entry["text"] for entry in (await response.json())["log"]]
+            self.assertIn("Replied: Hi there! I smiled at you.", lines)
+            self.assertLess(next(i for i, line in enumerate(lines) if line.endswith(": Hello!")),
+                            lines.index("Replied: Hi there! I smiled at you."))
 
 
 class TavilyTest(unittest.IsolatedAsyncioTestCase):
