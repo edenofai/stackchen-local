@@ -72,7 +72,7 @@ uv run --locked --env-file .env stackchan
 | “Nod.” | `nod` tilts the head 8° and back three times. |
 | “Shake your head.” | `shake_head` turns the head up to 8° to each side three times, then returns to its starting angle. |
 | “What am I holding?” | StackChan takes one photo for the active model. The bridge handles the JPEG in memory. |
-| “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
+| “What’s the weather in New York?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
 
 StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
@@ -101,7 +101,7 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 
 The Saga patch is a small upgrade for M5Stack StackChan 1.6.2, and the bridge needs it. Install it once on the robot and use it in both Local and Realtime. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
 
-- **Smoother nods and shakes.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
+- **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
 - **Steadier photos.** Ask “What am I holding?” while StackChan is turning or nodding. It waits for its head to settle, then holds still for the shot. It sends the picture in small pieces so the upload uses less memory.
 - **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**. Updating replaces the patch, which the bridge needs.
 
