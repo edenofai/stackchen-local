@@ -49,7 +49,7 @@
  static void _stackchan_update_task(void* param)
  {
      bool is_setup_done = false;
-+    constexpr unsigned active_ui_ticks = 6;  // 6 motion ticks per full update during voice.
++    constexpr unsigned active_ui_ticks = 6;  // Keep stock 120 ms voice UI cadence at 50 Hz.
 +    unsigned active_tick = 0;
 +    TickType_t last_wake = xTaskGetTickCount();
  
@@ -135,7 +135,8 @@
      mcp_server.AddTool(
 --- a/firmware/main/hal/hal_servo.cpp
 +++ b/firmware/main/hal/hal_servo.cpp
-@@ -86,19 +86,23 @@
+@@ -86,19 +86,24 @@
++        record_write_tick();
          _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
      }
  
@@ -180,7 +181,7 @@
  
  using namespace uitk;
  
-@@ -37,14 +39,17 @@
+@@ -37,14 +39,18 @@
  
  void Servo::update()
  {
@@ -192,6 +193,7 @@
          return;
      }
 -    _last_tick = GetHAL().millis();
++    _last_tick = now;
 +    if (gestureRunning()) {
 +        update_gesture();
 +    }
@@ -202,14 +204,7 @@
          _angle_anim.updateWithDelta(0.02f);  // Fixed delta time for consistency
          set_angle_impl(static_cast<int>(_angle_anim.directValue()));
      }
-@@ -64,4 +69,6 @@
-             _last_torque_check_tick = GetHAL().millis();
-         }
-     }
-+    // Feedback can delay the actual write. Space voice updates from completion to protect a late write.
-+    _last_tick = _externally_clocked ? GetHAL().millis() : now;
- }
-@@ -94,7 +101,7 @@
+@@ -94,7 +100,7 @@
  
  bool Servo::isMoving()
  {
@@ -218,18 +213,18 @@
  }
  
  void Servo::apply_default_spring_options()
-@@ -107,6 +114,10 @@
+@@ -107,6 +113,10 @@
  
  void Servo::update_angle_anim_target(int angle)
  {
 +    if (gestureRunning()) {
-+        _gesture_state = "cancelled";  // An explicit head move supersedes this trajectory.
++        _gesture_state = "cancelled";
 +        stop_motion_at_angle(_last_command);
 +    }
      angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
  
      if (_auto_angle_sync_enabled) {
-@@ -118,9 +129,128 @@
+@@ -118,9 +128,135 @@
  
  void Servo::stop_motion_at_angle(int angle)
  {
@@ -290,10 +285,16 @@
 +void Servo::cancelGesture()
 +{
 +    if (gestureRunning()) {
-+        int hold = _last_command;
++        int hold = _feedback_retry_since ? _feedback_hold : _last_command;
 +        readMeasuredAngle(hold);
 +        finish_gesture("cancelled", hold);
 +    }
++}
++
++void Servo::record_write_tick()
++{
++    // Track transmit time so pre-write delays prevent bunched writes, while slow acks keep the next frame.
++    if (_externally_clocked) _last_tick = GetHAL().millis();
 +}
 +
 +void Servo::finish_gesture(std::string_view state, int hold_angle)
@@ -307,7 +308,8 @@
 +void Servo::write_gesture_angle(int angle)
 +{
 +    _last_command = angle;
-+    set_angle_impl(angle);  // Includes the driver's stall handling and any resulting hold command.
++    record_write_tick();
++    set_angle_impl(angle);
 +    _last_torque_check_tick = GetHAL().millis();  // Let the last write settle before stock auto-release.
 +}
 +
@@ -315,8 +317,7 @@
 +{
 +    constexpr unsigned frames_per_stroke = 20;  // 400 ms per stroke at 50 Hz.
 +    if (_frame == frames_per_stroke) {
-+        // An in-tolerance reading can reverse immediately. An early or missing sample
-+        // gets one fresh read at least one WritePos interval later, with no new command.
++        // Give an early or missing endpoint read one fresh sample after a 20 ms WritePos interval.
 +        if (_feedback_retry_since && GetHAL().millis() - *_feedback_retry_since < 20) return;
 +        const int target = _waypoints[_stroke];
 +        int measured;
@@ -324,10 +325,11 @@
 +        if (!valid || std::abs(measured - target) > 20) {
 +            if (!_feedback_retry_since) {
 +                _feedback_retry_since = GetHAL().millis();
++                _feedback_hold = valid ? measured : _last_command;
 +                return;
 +            }
 +            if (!valid) {
-+                finish_gesture("no_feedback", _last_command);
++                finish_gesture("no_feedback", _feedback_hold);
 +                return;
 +            }
 +            // Allow load error only after real travel in the commanded direction.
@@ -386,9 +388,10 @@
      /**
       * @brief Move to angle
       *
-@@ -179,6 +191,22 @@
+@@ -179,6 +191,24 @@
      void update_angle_anim_target(int angle);
      void stop_motion_at_angle(int angle);
++    void record_write_tick();
      uitk::SpringOptions_t map_speed_to_spring_options(int speed);
 +
 +private:
@@ -401,6 +404,7 @@
 +    unsigned _frame = 0;
 +    int _last_command = 0;
 +    int _measured_stroke_start = 0;
++    int _feedback_hold = 0;  // Best known pose while an endpoint retry is pending.
 +    std::optional<uint32_t> _feedback_retry_since;
 +
 +    void update_gesture();
@@ -429,7 +433,7 @@
 +endif()
 --- /dev/null
 +++ b/firmware/tests/head_gesture_test.cpp
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,245 @@
 +#include <cstdlib>
 +#include <iostream>
 +#include <vector>
@@ -454,7 +458,8 @@
 +    int reads = 0;
 +    bool torque = false;
 +    bool hardware_moving = false;
-+    unsigned write_delay_ms = 0;
++    unsigned feedback_delay_ms = 0;
++    unsigned ack_delay_ms = 0;
 +    std::vector<int> commands;
 +    TestServo(int initial, int low, int high) : measured(initial) {
 +        set_angle_limit({low, high});
@@ -474,8 +479,10 @@
 +    bool getTorqueEnabled() override { return torque; }
 +    bool is_moving_impl() override { return hardware_moving; }
 +    void set_angle_impl(int angle) override {
-+        GetHAL().now += write_delay_ms;
++        GetHAL().now += feedback_delay_ms;
++        record_write_tick();
 +        commands.push_back(angle);
++        GetHAL().now += ack_delay_ms;
 +        if (stall) stop_motion_at_angle(measured);
 +        else if (!stuck) measured = angle;
 +    }
@@ -574,6 +581,23 @@
 +    yaw.tick();
 +    yaw.tick();
 +    check(yaw.gestureStatus(1, false) == "missed_target", "reject over 4 degrees of error despite progress");
++
++    TestServo blocked(0, -1280, 1280);
++    blocked.startGesture(1, false);
++    blocked.stuck = true;
++    for (int i = 0; i < 21; ++i) blocked.tick();
++    blocked.bad_reads = 1;
++    blocked.tick();
++    check(blocked.gestureStatus(1, false) == "no_feedback" && blocked.commands.back() == 0,
++          "hold the last valid sample when the retry loses feedback");
++
++    TestServo cancelled(0, -1280, 1280);
++    cancelled.startGesture(1, false);
++    cancelled.stuck = true;
++    for (int i = 0; i < 21; ++i) cancelled.tick();
++    cancelled.bad_reads = 1;
++    check(cancelled.gestureStatus(1, true) == "cancelled" && cancelled.commands.back() == 0,
++          "hold the last valid sample when cancel loses feedback during retry");
 +}
 +
 +static void torque_release()
@@ -628,10 +652,18 @@
 +    check(servo.gestureStatus(2, false) == "missed_target" && servo.commands.back() == 100, "stuck servo");
 +    servo.stuck = false;
 +    servo.startGesture(3, true);
-+    servo.write_delay_ms = 21;  // Driver feedback holds up this setpoint past the task deadline.
-+    servo.tick();
-+    servo.write_delay_ms = 0;
++    servo.ack_delay_ms = 11;  // A slow ack finishes 9 ms before the next scheduled tick.
 +    auto writes = servo.commands.size();
++    servo.tick();
++    servo.ack_delay_ms = 0;
++    servo.tick(9);
++    check(servo.commands.size() == writes + 2, "keep the next scheduled frame after slow ack");
++    servo.tick(9);
++    check(servo.commands.size() == writes + 2, "ignore an early wake");
++    servo.feedback_delay_ms = 21;  // Pre-write driver feedback pushes this setpoint past the deadline.
++    servo.tick(11);
++    servo.feedback_delay_ms = 0;
++    writes = servo.commands.size();
 +    servo.tick(1);
 +    check(servo.commands.size() == writes, "drop a bunched UART write");
 +    servo.tick(19);

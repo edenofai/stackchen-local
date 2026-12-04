@@ -55,6 +55,7 @@ class Toolbox:
     HEAD_SPEED, HEAD_SETTLE = 150, 1.2
     GESTURE_ANGLE, GESTURE_SPEED = 8, 1000  # pitch excursion or yaw to each side, at the firmware's maximum speed
     GESTURE_POLL, GESTURE_TIMEOUT = 0.1, 6.0  # seconds between position reads and maximum time per stroke
+    GESTURE_SETTLE = 0.2  # "done" can arrive with the servo still easing its last 2° into place
 
     def __init__(self, device, prompts, search=None):
         self.device = device
@@ -131,8 +132,8 @@ class Toolbox:
                 terminal = True
                 return {"success": True} if state == "done" else {"error": f"Device gesture reported {state}"}
         finally:
-            # "done" already confirmed the physical return angle on the device; other exits may still be settling.
-            self.head_still_at = asyncio.get_running_loop().time() + (0 if state == "done" else self.HEAD_SETTLE)
+            settle = self.GESTURE_SETTLE if state == "done" else self.HEAD_SETTLE
+            self.head_still_at = asyncio.get_running_loop().time() + settle
             if not terminal:
                 try:
                     await self.device.rpc("tools/call", {"name": tool, "arguments": {"id": request_id, "action": "cancel"}},
