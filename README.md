@@ -5,7 +5,7 @@
 
 A customized stack connects the factory **AI.AGENT** app on your M5Stack StackChan to your Mac. Run the agent locally on Apple Silicon or stream the conversation through OpenAI Realtime.
 
-[Power up](#chapter-1-power-up) · [Choose a voice](#chapter-2-choose-a-voice) · [Connect the robot](#chapter-3-make-contact) · [Try a scene](#chapter-4-try-a-scene) · [Tune StackChan](#chapter-5-tune-stackchan)
+[Power up](#chapter-1-power-up) · [Choose a voice](#chapter-2-choose-a-voice) · [Connect the robot](#chapter-3-make-contact) · [Try a scene](#chapter-4-try-a-scene) · [Tune StackChan](#chapter-5-tune-stackchan) · [Saga firmware](#chapter-6-saga-firmware)
 
 ## Chapter 1. Power up
 
@@ -77,21 +77,7 @@ Head movement and camera access depend on the tools the firmware exposes. StackC
 
 In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
 
-### Saga firmware for StackChan 1.6.2
-
-Apply the Saga patch with `git apply` from the root of a fresh M5Stack StackChan 1.6.2 checkout (`0808a47`). Then run `python3 firmware/fetch_repos.py`, build the firmware, and flash it to the robot. [Saga patch](patches/stackchan-v1.6.2-saga.patch)
-
-Local and Realtime offer the same two gesture tools. Both take no arguments and use the robot’s measured starting angle, adjusted to stay within its head limits.
-
-StackChan eases into and out of each stroke over 400 ms, updating the servo every 20 ms. It checks the head position before reversing, so the next stroke can start without a Wi-Fi round trip. Commit `3f98e27` is the revision tested on hardware with three nods and three shakes.
-
-The bridge prefers each robot’s native gesture tool when available. It can also perform the gesture on older firmware that exposes both `set_head_angles` and `get_head_angles`. In that case the Mac sends each target and waits for a position reading before reversing, so Wi-Fi latency affects the rhythm. [Bridge gesture code](src/stackchan/tools.py)
-
-For still photos, once yaw and pitch report rest, the camera holds new head movements for 200 ms, checks both axes again, and captures a fresh frame before releasing the hold. If the head stays busy for six seconds, the photo request fails.
-
-The uploader reads directly from the JPEG buffer and writes at most 4 KiB at a time. The patch also places static network buffers in external RAM to leave internal RAM available for the upload. If you reuse an existing firmware `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` there before rebuilding.
-
-When **AI.AGENT** starts, it contacts the configured OTA URL for connection settings, server time, and activation. After a successful response it confirms the running firmware and skips any firmware update offered at startup, including one marked `"force": 1`. To install an offered firmware update, open **SETUP → Firmware → Check for Updates**.
+For smoother gestures and photos taken after the head settles, see [Chapter 6](#chapter-6-saga-firmware).
 
 ## Chapter 5. Tune StackChan
 
@@ -108,6 +94,40 @@ The bridge serves a console that shows how StackChan is doing and edits its prom
 - **Settings** edits `settings.json`: the server address, models, and voices, each model and voice from a list. Everything else, such as robot timings and head limits, stays in the code. The bridge reads `settings.json` at startup, so restart the bridge after saving. You can also edit the file by hand. VS Code shows each setting’s description from `settings.schema.json`.
 
 Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from somewhere else. [Settings](settings.json) · [Prompts](prompts/)
+
+## Chapter 6. Saga firmware
+
+![StackChan turns toward a red origami crane on a lamp-lit workbench.](docs/banners/saga-firmware.webp)
+
+Saga is an optional firmware patch for M5Stack StackChan 1.6.2. It runs on the robot and works with both Local and Realtime. [Saga patch](patches/stackchan-v1.6.2-saga.patch)
+
+- **Head gestures.** For `nod` and `shake_head`, StackChan measures its starting angle, eases through each 400 ms stroke, and updates the servos every 20 ms. It checks the head position before reversing. On older firmware, the bridge can send individual targets over Wi-Fi when both head-angle tools are available. [Bridge gesture code](src/stackchan/tools.py)
+- **Still photos.** Once yaw and pitch report idle, StackChan holds new head movements for 200 ms, checks both axes again, and captures a fresh frame. If the head stays busy for six seconds, the photo request fails. The uploader sends directly from the JPEG buffer in chunks of up to 4 KiB. Static network buffers use external RAM to leave room for the upload.
+- **Firmware updates.** AI.AGENT still contacts the configured OTA URL for connection settings, server time, and activation. After a successful response it confirms the running firmware and skips any startup firmware offer, including one marked `"force": 1`. To install an offered update yourself, open **SETUP → Firmware → Check for Updates**.
+
+### Build and install
+
+Start in the root of this bridge repository with the ESP-IDF v6.1 environment active. Apply the patch to a fresh checkout of M5Stack’s firmware before fetching dependencies so the build picks up the XiaoZhi changes. These commands build the application for a robot that already has its factory assets.
+
+```sh
+saga_patch="$PWD/patches/stackchan-v1.6.2-saga.patch"
+git clone https://github.com/m5stack/StackChan.git ../StackChan-firmware
+cd ../StackChan-firmware
+git checkout --detach 0808a479697b2ad8ce4d5edc3eba243ada8d39bc
+git apply --check "$saga_patch" && git apply "$saga_patch"
+cd firmware
+python3 fetch_repos.py
+printf '%s\n' CONFIG_FLASH_NONE_ASSETS=y > sdkconfig.defaults.local
+idf.py reconfigure
+ninja -C build lang_header
+idf.py app
+```
+
+The application image is `firmware/build/stack-chan.bin`. A fresh configuration enables `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`. If you reuse an existing `sdkconfig`, enable that setting before rebuilding.
+
+On a configured robot, back up the flash and identify the running OTA slot before writing. Use ESP-IDF’s OTA tool to write the application image to the inactive slot, verify the write, then select that slot and reboot. Open **AI.AGENT** with the bridge running so the firmware can confirm the new slot. [M5Stack build guide](https://github.com/m5stack/StackChan/blob/0808a479697b2ad8ce4d5edc3eba243ada8d39bc/firmware/README.md) · [ESP-IDF OTA tool](https://github.com/espressif/esp-idf/blob/v6.1/components/app_update/otatool.py)
+
+**Hardware check.** A StackChan running Saga 1.6.2 skipped a forced 1.6.1 test offer, confirmed its OTA slot, and connected to the local bridge. It completed a nod and a shake, then uploaded a 320 × 240 JPEG that the Mac decoded.
 
 ## Behind the story
 
