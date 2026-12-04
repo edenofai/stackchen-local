@@ -1,3 +1,18 @@
+diff --git a/firmware/main/CMakeLists.txt b/firmware/main/CMakeLists.txt
+index d118f7e..b649564 100644
+--- a/firmware/main/CMakeLists.txt
++++ b/firmware/main/CMakeLists.txt
+@@ -334,6 +334,10 @@ idf_component_register(SRCS ${SOURCES}
+                         smooth_ui_toolkit
+                     )
+
++include("${CMAKE_CURRENT_LIST_DIR}/saga_voice.cmake")
++set_property(SOURCE hal/hal.cpp APPEND PROPERTY COMPILE_DEFINITIONS
++    SAGA_VOICE_PROFILE="stackchan-saga-voice-v1")
++
+ target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
+ target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
+
 diff --git a/firmware/main/hal/board/stackchan_camera.cc b/firmware/main/hal/board/stackchan_camera.cc
 index 4cd3497..7dd84b2 100644
 --- a/firmware/main/hal/board/stackchan_camera.cc
@@ -96,7 +111,7 @@ index b43b893..82fd30a 100644
          if (speaking_modifier_id_ >= 0) {
              // Stop speaking
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
-index 3ca8a14..5791cf3 100644
+index 3ca8a14..491cbb9 100644
 --- a/firmware/main/hal/hal.cpp
 +++ b/firmware/main/hal/hal.cpp
 @@ -145,18 +145,28 @@ void Hal::xiaozhi_board_init()
@@ -135,8 +150,12 @@ index 3ca8a14..5791cf3 100644
          GetStackChan().update();
 
          if (!hal_bridge::is_xiaozhi_ready()) {
-@@ -181,6 +191,9 @@ void Hal::startXiaozhi()
-     mclog::tagInfo(_tag, "start xiaozhi");
+@@ -178,9 +188,12 @@ static void _stackchan_update_task(void* param)
+
+ void Hal::startXiaozhi()
+ {
+-    mclog::tagInfo(_tag, "start xiaozhi");
++    mclog::tagInfo(_tag, "start xiaozhi ({})", SAGA_VOICE_PROFILE);
 
      auto& motion = GetStackChan().motion();
 +    // This task now supplies the 20 ms clock. A second millis() gate drops e.g. a 19 ms frame after a late tick.
@@ -229,6 +248,47 @@ index a2429e2..795260c 100644
          return angle;
      }
 
+diff --git a/firmware/main/saga_voice.cmake b/firmware/main/saga_voice.cmake
+new file mode 100644
+index 0000000..9353301
+--- /dev/null
++++ b/firmware/main/saga_voice.cmake
+@@ -0,0 +1,35 @@
++# Check the compiler inputs, including the separately patched XiaoZhi dependency.
++# Watch both files so an incremental Ninja build repeats the checks after an edit.
++function(saga_voice_function path signature output)
++    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
++    file(READ "${path}" source)
++    string(FIND "${source}" "${signature}" start)
++    if(start EQUAL -1)
++        message(FATAL_ERROR "Saga voice check could not find ${signature} in ${path}")
++    endif()
++    string(SUBSTRING "${source}" ${start} -1 body)
++    string(FIND "${body}" "\n}" stop)
++    string(SUBSTRING "${body}" 0 ${stop} body)
++    string(REGEX REPLACE "/\\*([^*]|\\*+[^*/])*\\*+/" "" body "${body}")
++    string(REGEX REPLACE "//[^\n]*" "" body "${body}")
++    string(REGEX REPLACE "[ \t\r\n]+" "" body "${body}")
++    set(${output} "${body}" PARENT_SCOPE)
++endfunction()
++
++saga_voice_function("${XIAOZHI_MAIN_DIR}/audio/audio_service.cc" "void AudioService::Start()" audio_start)
++if(NOT audio_start MATCHES "\"opus_codec\",[^,]+,this,4,&opus_codec_task_handle_\\)")
++    message(FATAL_ERROR "Saga requires Opus task priority 4. Check the applied XiaoZhi patch.")
++endif()
++
++saga_voice_function("${CMAKE_CURRENT_LIST_DIR}/stackchan/motion/servo.cpp" "void Servo::update()" servo_update)
++set(release [=[else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {
++    _last_torque_check_tick = now;
++    if (getTorqueEnabled() && !isMoving()) {
++        setTorqueEnabled(false);
++    }
++}]=])
++string(REGEX REPLACE "[ \t\r\n]+" "" release "${release}")
++string(FIND "${servo_update}" "${release}" index)
++if(index EQUAL -1)
++    message(FATAL_ERROR "Saga requires bounded idle servo polling and a torque check before a motion read.")
++endif()
 diff --git a/firmware/main/stackchan/motion/motion.cpp b/firmware/main/stackchan/motion/motion.cpp
 index 21e5468..7380bd8 100644
 --- a/firmware/main/stackchan/motion/motion.cpp
@@ -282,7 +342,7 @@ index 871d69f..d2093b3 100644
      std::unique_ptr<Servo> _pitch_servo;
      bool _is_modify_locked = false;
 diff --git a/firmware/main/stackchan/motion/servo.cpp b/firmware/main/stackchan/motion/servo.cpp
-index cfbefe0..6c85c09 100644
+index cfbefe0..6472505 100644
 --- a/firmware/main/stackchan/motion/servo.cpp
 +++ b/firmware/main/stackchan/motion/servo.cpp
 @@ -5,6 +5,8 @@
@@ -317,7 +377,26 @@ index cfbefe0..6c85c09 100644
          _angle_anim.updateWithDelta(0.02f);  // Fixed delta time for consistency
          set_angle_impl(static_cast<int>(_angle_anim.directValue()));
      }
-@@ -94,7 +100,7 @@ int Servo::getCurrentAngle()
+@@ -55,13 +61,11 @@ void Servo::update()
+         set_angle_impl(_angle_anim.end);
+     }
+
+-    // Auto release torque on rest
+-    else if (_auto_torque_release_enabled && !isMoving()) {
+-        if (GetHAL().millis() - _last_torque_check_tick > 200) {
+-            if (getTorqueEnabled()) {
+-                setTorqueEnabled(false);
+-            }
+-            _last_torque_check_tick = GetHAL().millis();
++    // Poll each servo at most every 250 ms for auto-release. Only a powered servo needs a motion read.
++    else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {
++        _last_torque_check_tick = now;
++        if (getTorqueEnabled() && !isMoving()) {
++            setTorqueEnabled(false);
+         }
+     }
+ }
+@@ -94,7 +98,7 @@ int Servo::getCurrentAngle()
 
  bool Servo::isMoving()
  {
@@ -326,7 +405,7 @@ index cfbefe0..6c85c09 100644
  }
 
  void Servo::apply_default_spring_options()
-@@ -107,6 +113,10 @@ void Servo::apply_default_spring_options()
+@@ -107,6 +111,10 @@ void Servo::apply_default_spring_options()
 
  void Servo::update_angle_anim_target(int angle)
  {
@@ -337,7 +416,7 @@ index cfbefe0..6c85c09 100644
      angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
 
      if (_auto_angle_sync_enabled) {
-@@ -118,11 +128,137 @@ void Servo::update_angle_anim_target(int angle)
+@@ -118,11 +126,137 @@ void Servo::update_angle_anim_target(int angle)
 
  void Servo::stop_motion_at_angle(int angle)
  {
@@ -532,7 +611,7 @@ index f621c64..09ec61d 100644
 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..b2b1f3c 100644
+index 1bad4f5..3d0e202 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
@@ -616,16 +695,39 @@ index 1bad4f5..b2b1f3c 100644
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -99,7 +125,7 @@ index f2b9a00..68f01d1 100644
+@@ -98,8 +124,30 @@ index f2b9a00..68f01d1 100644
+      void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
++diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
++index 7f7582b..af2a1a7 100644
++--- a/main/audio/audio_service.cc
+++++ b/main/audio/audio_service.cc
++@@ -160,14 +160,15 @@ void AudioService::Start() {
++         "audio_output", 2048, this, 4, &audio_output_task_handle_);
++ #endif
++
++-    /* Start the opus codec task */
+++    /* Start the opus codec task. It runs above StackChan's display and motion tasks (priority 3)
+++       so that face redraws cannot starve playback; it needs only a few ms per frame. */
++     xTaskCreate(
++         [](void* arg) {
++             AudioService* audio_service = (AudioService*)arg;
++             audio_service->OpusCodecTask();
++             vTaskDelete(NULL);
++         },
++-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+++        "opus_codec", 2048 * 12, this, 4, &opus_codec_task_handle_);
++ }
++
++ void AudioService::Stop() {
  diff --git a/main/boards/common/esp_video.cc b/main/boards/common/esp_video.cc
 -index 2f31a49..4cf6f63 100644
 +index 2f31a49..9ddb972 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +136,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +158,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -677,7 +779,7 @@ index 1bad4f5..b2b1f3c 100644
           return false;
       }
   
-@@ -151,7 +179,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +201,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -686,7 +788,7 @@ index 1bad4f5..b2b1f3c 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +188,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +210,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -695,7 +797,7 @@ index 1bad4f5..b2b1f3c 100644
           }
       }
   
-@@ -170,9 +198,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +220,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -730,7 +832,7 @@ index 1bad4f5..b2b1f3c 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +230,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +252,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -748,7 +850,7 @@ index 1bad4f5..b2b1f3c 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +255,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +277,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -783,7 +885,7 @@ index 1bad4f5..b2b1f3c 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +293,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +315,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -912,7 +1014,7 @@ index 1bad4f5..b2b1f3c 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +346,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +368,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -984,7 +1086,7 @@ index 1bad4f5..b2b1f3c 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +425,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +447,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -993,7 +1095,7 @@ index 1bad4f5..b2b1f3c 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +442,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +464,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
@@ -1038,7 +1140,7 @@ index 1bad4f5..b2b1f3c 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +483,14 @@ index f36d26a..0f3f383 100644
+@@ -402,6 +505,14 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -1089,10 +1191,10 @@ index df2ecb5..bfda260 100644
 +endif()
 diff --git a/firmware/tests/head_gesture_test.cpp b/firmware/tests/head_gesture_test.cpp
 new file mode 100644
-index 0000000..cd5772f
+index 0000000..484fc6e
 --- /dev/null
 +++ b/firmware/tests/head_gesture_test.cpp
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,309 @@
 +#include <cstdlib>
 +#include <iostream>
 +#include <thread>
@@ -1137,8 +1239,13 @@ index 0000000..cd5772f
 +        return true;
 +    }
 +    void setTorqueEnabled(bool enabled) override { torque = enabled; }
-+    bool getTorqueEnabled() override { return torque; }
-+    bool is_moving_impl() override { return hardware_moving; }
++    int torque_reads = 0;
++    bool getTorqueEnabled() override { ++torque_reads; return torque; }
++    int moving_reads = 0;
++    bool is_moving_impl() override {
++        ++moving_reads;
++        return hardware_moving;
++    }
 +    void set_angle_impl(int angle) override {
 +        GetHAL().now += feedback_delay_ms;
 +        record_write_tick();
@@ -1287,16 +1394,23 @@ index 0000000..cd5772f
 +        }
 +        if (cancel) servo.cancelGesture();
 +        check(servo.gestureStatus(3, false) == (cancel ? "cancelled" : "done"), "gesture ended");
-+        for (int i = 0; i < 10; ++i) {
++        for (int i = 0; i < 12; ++i) {
 +            servo.tick();
-+            check(servo.torque, "hold torque for 200 ms after the final write");
++            check(servo.torque, "hold torque for 250 ms after the final write");
 +        }
 +        servo.hardware_moving = true;
-+        servo.tick();
++        const int moving_before = servo.moving_reads;
++        for (int i = 0; i < 50; ++i) servo.tick();
++        const int moving_polls = servo.moving_reads - moving_before;
++        check(moving_polls > 0 && moving_polls <= 4, "bound retries while the hardware reports motion");
 +        check(servo.torque, "wait for actual hardware rest");
 +        servo.hardware_moving = false;
-+        servo.tick();
-+        check(!servo.torque, "release at rest after settling");
++        for (int i = 0; i < 13; ++i) servo.tick();
++        check(!servo.torque, "release at the next check after settling");
++        const int moves = servo.moving_reads, torques = servo.torque_reads;
++        for (int i = 0; i < 50; ++i) servo.tick();
++        check(servo.moving_reads == moves, "a released servo needs no background movement reads");
++        check(servo.torque_reads > torques && servo.torque_reads - torques <= 4, "bound idle torque reads");
 +    }
 +    TestServo manual(50, 30, 870);
 +    manual.setAutoTorqueReleaseEnabled(false);

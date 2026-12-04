@@ -102,6 +102,7 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 The Saga patch is a small upgrade for M5Stack StackChan 1.6.2, and the bridge needs it. Install it once on the robot and use it in both Local and Realtime. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
 
 - **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
+- **Smoother speech.** StackChan gives speech playback priority over head movement and face animation. Once the head relaxes, it stops asking the servos whether they are moving.
 - **Steadier photos.** Ask “What am I holding?” while StackChan is turning or nodding. It waits for its head to settle, then holds still for the shot. It sends the picture in small pieces so the upload uses less memory.
 - **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**. Updating replaces the patch, which the bridge needs.
 
@@ -112,6 +113,7 @@ For a robot with its factory assets installed, start in the root of this bridge 
 
 ```sh
 saga_patch="$PWD/patches/stackchan-v1.6.2-saga.patch"
+saga_check="$PWD/tools/verify_saga_image.py"
 git clone https://github.com/m5stack/StackChan.git ../StackChan-firmware
 cd ../StackChan-firmware
 git checkout --detach 0808a479697b2ad8ce4d5edc3eba243ada8d39bc
@@ -121,10 +123,10 @@ python3 fetch_repos.py
 printf '%s\n' CONFIG_FLASH_NONE_ASSETS=y > sdkconfig.defaults.local
 idf.py reconfigure
 ninja -C build lang_header
-idf.py app
+idf.py app && python "$saga_check" build/stack-chan.bin
 ```
 
-The build produces `firmware/build/stack-chan.bin`. If you reuse an existing `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` before building.
+The build checks the speech and servo fixes in the firmware sources. Before flashing, run the image check on the exact `.bin` you will install. It checks the image integrity and the voice fixes and prints the file’s SHA-256. If you reuse an existing `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` before building.
 
 Back up the robot’s flash and identify its active firmware slot. Use ESP-IDF’s OTA tool to write the image to the other slot. Verify the write, select that slot, and reboot. With the bridge running, open **AI.AGENT** so the robot can confirm the installation. [M5Stack build guide](https://github.com/m5stack/StackChan/blob/0808a479697b2ad8ce4d5edc3eba243ada8d39bc/firmware/README.md) · [ESP-IDF OTA tool](https://github.com/espressif/esp-idf/blob/v6.1/components/app_update/otatool.py)
 
