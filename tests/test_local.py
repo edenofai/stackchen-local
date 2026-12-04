@@ -215,8 +215,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             names = [tool["function"]["name"] for tool in self.requests[0]["tools"]]
             self.assertIn("nod", names)
             self.assertIn("shake_head", names)
-            self.assertEqual([rpc["name"] for rpc in self.rpcs],
-                             [READ_HEAD] + [HEAD, READ_HEAD] * 6 + [READ_HEAD] + [HEAD, READ_HEAD] * 7)
+            # One message's calls run together, so the two gestures' requests interleave.
+            self.assertEqual(sorted(rpc["name"] for rpc in self.rpcs),
+                             sorted([READ_HEAD] + [HEAD, READ_HEAD] * 6 + [READ_HEAD] + [HEAD, READ_HEAD] * 7))
             results = [m for m in self.requests[1]["messages"] if m["role"] == "tool"]
             self.assertEqual([(m["tool_call_id"], json.loads(m["content"])["success"]) for m in results],
                              [("call-nod", True), ("call-shake_head", True)])
@@ -302,10 +303,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(10):
             device, vision = await self.connect([HEAD, CAMERA])
             jpeg = b"\xff\xd8\xff\xe0local-photo\xff\xd9"
-            received = {}
 
             async def robot(rpc):
-                received[rpc["params"]["name"]] = asyncio.get_running_loop().time()
                 if rpc["params"]["name"] == HEAD:
                     return {"moved": True}
                 form = FormData()
@@ -320,11 +319,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                                 call("take_photo", {}, index=1), finish="tool_calls"),
                             sse({"content": "A tiny test photo."})]
             await self.say(device, "Look left. What am I holding?")
-            with mock.patch.object(tools.Toolbox, "HEAD_SETTLE", 0.3):
-                await self.reply(device, robot)
-            # Tool calls from one message run in order, and the photo waits for the head to stop.
-            self.assertEqual([rpc["name"] for rpc in self.rpcs], [HEAD, CAMERA])
-            self.assertGreaterEqual(received[CAMERA] - received[HEAD], 0.3)
+            await self.reply(device, robot)
+            # Tool calls from one message run together; the firmware holds the photo until the head stops.
+            self.assertEqual(sorted(rpc["name"] for rpc in self.rpcs), sorted([HEAD, CAMERA]))
             messages = self.requests[1]["messages"]
             self.assertEqual(messages[-2]["role"], "tool")
             self.assertEqual(messages[-1]["content"][1]["image_url"]["url"],

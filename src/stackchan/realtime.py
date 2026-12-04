@@ -124,13 +124,16 @@ class Conversation:
                 self.item_id = None  # all sent, so there is nothing left to truncate
 
     async def call_tools(self, response_id, calls):
-        """Send the results of a response's calls, then ask for the reply to them. Return whether it was asked for."""
-        for call in calls:
-            result, image = {"error": "Request interrupted"}, None
-            if response_id != self.cancelled_id:
-                result, image = await self.toolbox.call(call["name"], call["arguments"],
-                                                        interrupted=lambda: response_id == self.cancelled_id)
-            if image and response_id == self.cancelled_id:  # the user aborted while the photo was being taken
+        """Run a response's calls together, send their results in order, then ask for the reply to them.
+
+        Return whether the reply was asked for. The firmware holds a photo until the head stops moving."""
+        def interrupted():
+            return response_id == self.cancelled_id
+
+        results = await asyncio.gather(*(self.toolbox.call(call["name"], call["arguments"], interrupted=interrupted)
+                                         for call in calls))
+        for call, (result, image) in zip(calls, results):
+            if image and interrupted():  # the user aborted while the photo was being taken
                 result = {"error": "Camera request interrupted"}
             elif image:
                 await self.api.send_json({"type": "conversation.item.create", "item": {

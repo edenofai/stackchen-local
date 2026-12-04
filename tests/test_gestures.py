@@ -191,3 +191,28 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         item = api.send_json.await_args.args[0]["item"]
         self.assertIn("error", json.loads(item["output"]))
         self.device.rpc.assert_awaited_once()
+
+    async def test_realtime_calls_run_together(self):
+        angles, moving, release = {"yaw": 0, "pitch": 30}, asyncio.Event(), asyncio.Event()
+        async def move(method, params):
+            moving.set()
+            await release.wait()
+            angles.update({k: v for k, v in params["arguments"].items() if k in angles})
+            return {}
+        self.device.read.side_effect = lambda tool: dict(angles)
+        self.device.rpc.side_effect = move
+        self.device.send = AsyncMock()
+        api = SimpleNamespace(send_json=AsyncMock())
+        conversation = Conversation(self.device, api, self.toolbox)
+        calls = [{"call_id": "nod", "name": "nod", "arguments": "{}"},
+                 {"call_id": "face", "name": "show_emotion", "arguments": '{"emotion": "happy"}'}]
+        async with asyncio.timeout(2):
+            with patch.object(Toolbox, "GESTURE_POLL", 0.01):
+                task = asyncio.create_task(conversation.call_tools("reply", calls))
+                await moving.wait()
+                self.device.send.assert_awaited_once_with("llm", emotion="happy")  # the face changes mid-nod
+                release.set()
+                self.assertTrue(await task)
+        items = [c.args[0]["item"] for c in api.send_json.await_args_list if "item" in c.args[0]]
+        self.assertEqual([item["call_id"] for item in items], ["nod", "face"])  # results keep the model's order
+        self.assertTrue(json.loads(items[0]["output"])["success"])
