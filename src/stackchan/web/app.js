@@ -272,10 +272,8 @@ function robotCard(robot, answered) {
   const known = (value) => value !== null && value !== undefined;
   const live = robot.connected && !answered;
   const seen = robot.connected ? answered : robot.seen;
-  const foot = robot.checked
-    ? `Read from StackChan at ${clock(robot.checked)}${live ? ", and again every minute while connected" : ""}.`
-    : robot.reports === false ? "This firmware doesn't report battery or Wi-Fi."
-    : live ? "Reading from StackChan…" : null;
+  const foot = robot.reports === false ? "This firmware doesn't report battery or Wi-Fi."
+    : live && !robot.checked ? "Reading from StackChan…" : null;
   return block("StackChan", live ? pill("ok", "Connected") : pill("", robot.connected ? "Unknown" : "Not connected"),
     facts([
       { label: "Last seen", value: live ? null : `${duration(bridgeNow() - seen)} ago, at ${clock(seen)}` },
@@ -318,7 +316,7 @@ function renderHome() {
       h("section", { class: "card block log-card" },
         h("div", { class: "block-head" }, h("h2", {}, "Bridge log"), filter),
         h("div", { class: "log", id: "log", role: "log", tabindex: "0", "aria-label": "Bridge log" }),
-        h("p", { class: "block-foot" }, `Bridge log maximum: ${KEEP} lines.`))));
+        h("p", { class: "block-foot" }, `Max. ${KEEP} lines.`))));
   showBlocks();
   fillLog();
   pollHome();
