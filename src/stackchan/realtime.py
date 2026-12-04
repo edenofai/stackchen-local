@@ -30,6 +30,7 @@ PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * 700 // 1000))  # 0.7 s of silence, so s
 
 class Realtime:
     mic_rate = RATE
+    visemes = False  # the API sends audio without phonemes, so the robot moves its mouth on its own
 
     def __init__(self, key, model, prompts, api_url=URL, responses_url=search.URL):
         self.key, self.model, self.prompts = key, model, prompts

@@ -103,6 +103,7 @@ The Saga patch is a small upgrade for M5Stack StackChan 1.6.2, and the bridge ne
 
 - **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
 - **Smoother speech.** StackChan gives speech playback priority over head movement and face animation. Once the head relaxes, it stops asking the servos whether they are moving.
+- **A mouth that speaks.** In **AI.AGENT**, StackChan’s face is honey amber. In Local, its mouth shapes each sound as you hear it, and its lips meet on P, B and M. In Realtime, it opens and closes. While StackChan looks something up, it glances up and aside under two small brows. [How lip-sync works](docs/lipsync.md)
 - **Steadier photos.** Ask “What am I holding?” while StackChan is turning or nodding. It waits for its head to settle, then holds still for the shot. It sends the picture in small pieces so the upload uses less memory.
 - **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**. Updating replaces the patch, which the bridge needs.
 

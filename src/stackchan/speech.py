@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import visemes
 from .sentences import HAN
 from .settings import settings
 from .vad import RATE as MIC_RATE
@@ -32,6 +33,12 @@ def kokoro_voice(text, language):
     return VOICES["mandarin"] if HAN.search(text) else VOICES.get(language, VOICES["english"])
 
 
+def loudness(audio):
+    """Mouth cues from volume alone, for audio whose phoneme timing does not add up: open wherever it is loud."""
+    slots = [audio[start:start + visemes.SLOT] for start in range(0, len(audio), visemes.SLOT)]
+    return [(visemes.SCHWA if np.sqrt(np.mean(slot ** 2)) > 0.02 else visemes.REST, len(slot)) for slot in slots]
+
+
 class Speech:
     def __init__(self, root):
         self.root = Path(root)
@@ -50,7 +57,7 @@ class Speech:
         return await self.run(self._transcribe, pcm)
 
     async def synthesize(self, text, language):
-        """Text -> 24 kHz int16 PCM in a voice matching the language."""
+        """Text -> (24 kHz int16 PCM in a voice matching the language, its mouth cues as (pose, samples) runs)."""
         return await self.run(self._synthesize, text, language)
 
     def _load(self):
@@ -82,12 +89,22 @@ class Speech:
         return result.text.strip(), next((lang for lang in languages if lang), "").lower()
 
     def _synthesize(self, text, language):
+        import mlx.core as mx
+
         voice = kokoro_voice(text, language)
+        audio, cues = [], []
         try:
-            audio = [np.asarray(part.audio, np.float32) for part in
-                     self.tts.generate(text, voice=voice, lang_code=voice[0])]
+            # tts.generate() runs this same pipeline but drops the durations lip-sync needs.
+            for part in self.tts._get_pipeline(voice[0])(text, voice=voice):
+                sound = np.clip(np.asarray(part.audio[0], np.float32), -1, 1)
+                timed = visemes.spans(part.phonemes, np.asarray(part.pred_dur).tolist(), self.tts.vocab, len(sound))
+                if timed is None:
+                    logging.warning("Kokoro's timing for %r does not add up; moving the mouth by volume", text)
+                audio.append(sound)
+                cues += timed or loudness(sound)
+                mx.clear_cache()
         except Exception:  # one unpronounceable sentence must not end the reply
             logging.exception("Kokoro could not voice %r", text)
-            return b""
-        pcm = np.clip(np.concatenate(audio), -1, 1) if audio else np.zeros(0, np.float32)
-        return (pcm * 32767).astype("<i2").tobytes()
+            return b"", []
+        pcm = np.concatenate(audio) if audio else np.zeros(0, np.float32)
+        return (pcm * 32767).astype("<i2").tobytes(), cues

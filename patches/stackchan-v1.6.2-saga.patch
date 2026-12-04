@@ -54,7 +54,7 @@ index 4cd3497..7dd84b2 100644
 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..82fd30a 100644
+index b43b893..2ae9312 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
 @@ -4,6 +4,7 @@
@@ -65,7 +65,24 @@ index b43b893..82fd30a 100644
  #include <esp_log.h>
  #include <esp_err.h>
  #include <esp_lvgl_port.h>
-@@ -287,7 +288,7 @@ void StackChanAvatarDisplay::SetupUI()
+@@ -15,6 +16,7 @@
+ #include <lvgl.h>
+ #include <lvgl_theme.h>
+ #include <stackchan/stackchan.h>
++#include <stackchan/avatar/skins/saga/saga.h>
+ #include <assets/lang_config.h>
+ #include <hal/hal.h>
+
+@@ -251,7 +253,7 @@ void StackChanAvatarDisplay::SetupUI()
+
+     ESP_LOGI(TAG, "Creating Stack-chan Avatar...");
+
+-    auto avatar = std::make_unique<DefaultAvatar>();
++    auto avatar = std::make_unique<SagaAvatar>();
+     avatar->init(lv_screen_active());
+     avatar->getPanel()->onClick().connect([]() {
+         static uint32_t last_toggle_tick = 0;
+@@ -287,7 +289,7 @@ void StackChanAvatarDisplay::SetupUI()
 
  void StackChanAvatarDisplay::LvglLock()
  {
@@ -74,7 +91,7 @@ index b43b893..82fd30a 100644
          ESP_LOGE("Display", "Failed to lock display");
      }
  }
-@@ -363,6 +364,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+@@ -363,6 +365,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
          // Return to default pose
          auto& motion = GetStackChan().motion();
          motion.pitchServo().moveWithSpeed(0, 80);
@@ -84,7 +101,7 @@ index b43b893..82fd30a 100644
 
      } else if (strcmp(emotion, "doubtful") == 0) {
          avatar.setEmotion(Emotion::Doubt);
-@@ -467,7 +471,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
+@@ -467,7 +472,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
@@ -93,7 +110,7 @@ index b43b893..82fd30a 100644
  bool hal_bridge::is_xiaozhi_ready()
  {
      return _is_xiaozhi_ready;
-@@ -492,6 +496,7 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -492,6 +497,7 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      DisplayLockGuard lock(this);
 
@@ -101,7 +118,7 @@ index b43b893..82fd30a 100644
      bool is_idle      = false;
      bool is_listening = false;
 
-@@ -508,6 +513,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -508,6 +514,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
          _is_xiaozhi_ready = true;
@@ -110,11 +127,21 @@ index b43b893..82fd30a 100644
 
          if (speaking_modifier_id_ >= 0) {
              // Stop speaking
+@@ -522,7 +530,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+         GetHAL().refreshRgb();
+
+     } else if (strcmp(status, Lang::Strings::SPEAKING) == 0) {
+-        if (speaking_modifier_id_ < 0) {
++        // Speech that comes with mouth poses moves the mouth itself.
++        if (speaking_modifier_id_ < 0 && !lipsync::Visemes().enabled()) {
+             speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
+         }
+
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
-index 3ca8a14..491cbb9 100644
+index 3ca8a14..7ff549b 100644
 --- a/firmware/main/hal/hal.cpp
 +++ b/firmware/main/hal/hal.cpp
-@@ -145,18 +145,28 @@ void Hal::xiaozhi_board_init()
+@@ -145,18 +145,31 @@ void Hal::xiaozhi_board_init()
  static void _stackchan_update_task(void* param)
  {
      bool is_setup_done = false;
@@ -141,6 +168,9 @@ index 3ca8a14..491cbb9 100644
 +        if (voice_active && ++active_tick < active_ui_ticks) {
 +            LvglLockGuard lock;
 +            GetStackChan().motion().update();
++            if (GetStackChan().hasAvatar()) {
++                GetStackChan().avatar().mouth()._update();  // lip-sync follows the speaker every tick
++            }
 +            continue;
          }
 +        active_tick = 0;
@@ -150,7 +180,7 @@ index 3ca8a14..491cbb9 100644
          GetStackChan().update();
 
          if (!hal_bridge::is_xiaozhi_ready()) {
-@@ -178,9 +188,12 @@ static void _stackchan_update_task(void* param)
+@@ -178,9 +191,12 @@ static void _stackchan_update_task(void* param)
 
  void Hal::startXiaozhi()
  {
@@ -289,6 +319,833 @@ index 0000000..9353301
 +if(index EQUAL -1)
 +    message(FATAL_ERROR "Saga requires bounded idle servo polling and a torque check before a motion read.")
 +endif()
+diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.cpp b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
+new file mode 100644
+index 0000000..396df75
+--- /dev/null
++++ b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
+@@ -0,0 +1,357 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++#include "saga.h"
++#include <esp_timer.h>
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++
++using namespace uitk;
++using namespace uitk::lvgl_cpp;
++using namespace stackchan::avatar;
++using namespace stackchan::lipsync;
++
++namespace {
++
++const lv_color_t kAmber = lv_color_hex(0xFFC24A);
++const lv_color_t kBlack = lv_color_black();
++
++constexpr int kFaceWidth = 320, kFaceHeight = 240;
++
++// Eyes: the stock skin's places and sizes.
++constexpr int kEyeX = 70, kEyeY = -16;  // from the middle of the face
++constexpr int kEyeBox = 32, kEyeSize = 20;
++constexpr int kReach  = 16;  // pixels a feature moves at position 100
++
++// Thinking: both eyes up and aside, the far one narrowed, each turned a little outward, under a brow.
++constexpr int kThinkX = 9, kThinkY = -5;
++constexpr int kThinkLid[]  = {95, 82};  // left, right
++constexpr int kThinkTurn   = 50;        // tenths of a degree
++constexpr float kBrowThick = 3.4f;
++constexpr Point kBrows[][3] = {{{80, 82}, {88, 80}, {98, 86}}, {{222, 90}, {232, 84}, {240, 86}}};
++
++// Weight and turn of the left eye for each emotion, as in the stock skin. The right eye turns the other way.
++constexpr int kEyeLooks[][2] = {{100, 0}, {72, 1550}, {70, 450}, {70, -400}, {100, 0}, {35, -50}};
++
++// Mouth: its picture, and where the middle of a neutral mouth sits in it.
++constexpr int kMouthLeft = 104, kMouthTop = 116, kMouthWidth = 112, kMouthHeight = 72;
++constexpr Point kMouthCentre = {56, 30};  // (160, 146) on the face
++
++constexpr int64_t kLeadUs = 60'000;  // lips move this far ahead of the sound
++constexpr int kOpenWeight = 30;      // without poses, a mouth this heavy is open
++constexpr float kMaxTilt  = 10;
++
++bool Moved(const MouthPose& a, const MouthPose& b)
++{
++    const auto apart = [&](float MouthPose::* part, float by) { return std::abs(a.*part - b.*part) >= by; };
++    return apart(&MouthPose::width, 0.25f) || apart(&MouthPose::height, 0.25f) || apart(&MouthPose::bend, 0.25f) ||
++           apart(&MouthPose::x, 0.25f) || apart(&MouthPose::y, 0.25f) || apart(&MouthPose::tilt, 0.25f) ||
++           apart(&MouthPose::shoulder, 0.01f) || apart(&MouthPose::taper, 0.01f);
++}
++
++}  // namespace
++
++/* -------------------------------------------------------------------------- */
++/*                                   Avatar                                   */
++/* -------------------------------------------------------------------------- */
++void SagaAvatar::init(lv_obj_t* parent, const lv_font_t* font)
++{
++    _pannel = std::make_unique<Container>(parent);
++    _pannel->align(LV_ALIGN_CENTER, 0, 0);
++    _pannel->setSize(kFaceWidth, kFaceHeight);
++    _pannel->setRadius(0);
++    _pannel->setBorderWidth(0);
++    _pannel->setBgColor(kBlack);
++    _pannel->removeFlag(LV_OBJ_FLAG_SCROLLABLE);
++
++    _key_elements.leftEye      = std::make_unique<SagaEye>(_pannel->get(), true);
++    _key_elements.rightEye     = std::make_unique<SagaEye>(_pannel->get(), false);
++    _key_elements.mouth        = std::make_unique<SagaMouth>(_pannel->get());
++    _key_elements.speechBubble = std::make_unique<DefaultSpeechBubble>(_pannel->get(), kAmber, kBlack, font);
++}
++
++Container* SagaAvatar::getPanel() const
++{
++    return _pannel.get();
++}
++
++/* -------------------------------------------------------------------------- */
++/*                                    Layer                                   */
++/* -------------------------------------------------------------------------- */
++SagaLayer::SagaLayer(lv_obj_t* parent, int left, int top, int width, int height)
++{
++    // Placed from the middle of the face, as the stock features are, so the panel's padding does not matter.
++    _x = left + width / 2 - kFaceWidth / 2;
++    _y = top + height / 2 - kFaceHeight / 2;
++
++    _buffer = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
++    LV_ASSERT_MALLOC(_buffer);
++    lv_draw_buf_clear(_buffer, nullptr);
++
++    _canvas = lv_canvas_create(parent);
++    lv_canvas_set_draw_buf(_canvas, _buffer);
++    lv_obj_set_style_image_recolor(_canvas, kAmber, 0);
++    lv_obj_set_style_image_recolor_opa(_canvas, LV_OPA_COVER, 0);
++    lv_obj_align(_canvas, LV_ALIGN_CENTER, _x, _y);
++}
++
++SagaLayer::~SagaLayer()
++{
++    // The panel takes its children with it when it goes first.
++    if (lv_obj_is_valid(_canvas)) {
++        lv_obj_delete(_canvas);
++    }
++    lv_draw_buf_destroy(_buffer);
++}
++
++uint8_t* SagaLayer::pixels() const
++{
++    return _buffer->data;
++}
++
++int SagaLayer::stride() const
++{
++    return static_cast<int>(_buffer->header.stride);
++}
++
++void SagaLayer::clear(const Box& box)
++{
++    for (int y = box.top; y < box.bottom && box.right > box.left; y++) {
++        std::memset(pixels() + y * stride() + box.left, 0, box.right - box.left);
++    }
++}
++
++void SagaLayer::redraw(const Box& box)
++{
++    if (box.right <= box.left || box.bottom <= box.top) {
++        return;
++    }
++    lv_area_t at;
++    lv_obj_get_coords(_canvas, &at);
++    const lv_area_t area = {at.x1 + box.left, at.y1 + box.top, at.x1 + box.right - 1, at.y1 + box.bottom - 1};
++    lv_obj_invalidate_area(_canvas, &area);
++}
++
++void SagaLayer::move(int x, int y)
++{
++    lv_obj_set_pos(_canvas, _x + x, _y + y);
++}
++
++void SagaLayer::setHidden(bool hidden)
++{
++    if (hidden == lv_obj_has_flag(_canvas, LV_OBJ_FLAG_HIDDEN)) {
++        return;
++    }
++    if (hidden) {
++        lv_obj_add_flag(_canvas, LV_OBJ_FLAG_HIDDEN);
++    } else {
++        lv_obj_remove_flag(_canvas, LV_OBJ_FLAG_HIDDEN);
++    }
++}
++
++/* -------------------------------------------------------------------------- */
++/*                                    Eyes                                    */
++/* -------------------------------------------------------------------------- */
++SagaEye::SagaEye(lv_obj_t* parent, bool isLeftEye) : _is_left_eye(isLeftEye)
++{
++    _container = std::make_unique<Container>(parent);
++    _container->setRadius(0);
++    _container->setAlign(LV_ALIGN_CENTER);
++    _container->setBorderWidth(0);
++    _container->setBgOpa(0);
++    _container->removeFlag(LV_OBJ_FLAG_SCROLLABLE);
++    _container->setPadding(0, 0, 0, 0);
++    _container->setTransformPivot(kEyeBox / 2, kEyeBox / 2);
++    _container->setSize(kEyeBox, kEyeBox);
++
++    _eye = std::make_unique<Container>(_container->get());
++    _eye->setRadius(LV_RADIUS_CIRCLE);
++    _eye->align(LV_ALIGN_CENTER, 0, 0);
++    _eye->setBorderWidth(0);
++    _eye->setBgColor(kAmber);
++    _eye->removeFlag(LV_OBJ_FLAG_SCROLLABLE);
++
++    _eyelid = std::make_unique<Container>(_container->get());
++    _eyelid->setRadius(0);
++    _eyelid->align(LV_ALIGN_CENTER, 0, 0);
++    _eyelid->setBorderWidth(0);
++    _eyelid->setBgColor(kBlack);
++    _eyelid->removeFlag(LV_OBJ_FLAG_SCROLLABLE);
++
++    // The brow, in a picture just large enough to hold it.
++    Point stroke[kStrokePoints];
++    const Point* brow = kBrows[isLeftEye ? 0 : 1];
++    StrokeOutline(brow[0], brow[1], brow[2], kBrowThick, stroke);
++    float left = stroke[0].x, right = left, top = stroke[0].y, bottom = top;
++    for (const Point& point : stroke) {
++        left   = std::min(left, point.x);
++        right  = std::max(right, point.x);
++        top    = std::min(top, point.y);
++        bottom = std::max(bottom, point.y);
++    }
++    const int x = static_cast<int>(left) - 1, y = static_cast<int>(top) - 1;
++    const int width = (static_cast<int>(right) + 3 - x) & ~1, height = (static_cast<int>(bottom) + 3 - y) & ~1;
++    for (Point& point : stroke) {
++        point = {point.x - x, point.y - y};
++    }
++    _brow = std::make_unique<SagaLayer>(parent, x, y, width, height);
++    Fill(stroke, kStrokePoints, _brow->pixels(), _brow->stride(), height);
++
++    _weight = 100;
++    show();
++}
++
++SagaEye::~SagaEye()
++{
++    _brow.reset();
++    _eyelid.reset();
++    _eye.reset();
++    _container.reset();
++}
++
++void SagaEye::setPosition(const Vector2i& position)
++{
++    Element::setPosition(position);
++    show();
++}
++
++void SagaEye::setWeight(int weight)
++{
++    Feature::setWeight(weight);
++    show();
++}
++
++void SagaEye::setRotation(int rotation)
++{
++    Element::setRotation(rotation);
++    _turn = rotation;
++    show();
++}
++
++void SagaEye::setEmotion(const Emotion& emotion)
++{
++    if (getIgnoreEmotion()) {
++        return;
++    }
++    const auto& look = kEyeLooks[static_cast<int>(emotion)];
++    _thinking        = emotion == Emotion::Doubt;
++    _weight          = look[0];
++    _turn            = _is_left_eye ? look[1] : -look[1];
++    show();
++}
++
++void SagaEye::setVisible(bool visible)
++{
++    Element::setVisible(visible);
++    _container->setHidden(!visible);
++    show();
++}
++
++void SagaEye::setSize(int size)
++{
++    Feature::setSize(size);
++    show();
++}
++
++void SagaEye::show()
++{
++    // What the blink, breath and gaze ask for is remembered while thinking, and shown again afterwards.
++    const int side = _is_left_eye ? -1 : 1;
++    int x = side * kEyeX, y = kEyeY, size = kEyeSize, lid = _weight, turn = _turn;
++    if (_thinking) {
++        x += kThinkX;
++        y += kThinkY;
++        lid  = kThinkLid[_is_left_eye ? 0 : 1];
++        turn = side * kThinkTurn;
++    } else {
++        x += map_range(_position.x, -100, 100, -kReach, kReach);
++        y += map_range(_position.y, -100, 100, -kReach, kReach);
++        size = map_range(_size, -100, 100, 8, kEyeBox);
++    }
++    _eye->setSize(size, size);
++    _eyelid->setSize(size, size);
++    _eyelid->setY(-size * lid / 100);
++    _container->setPos(x, y);
++    if (turn != _shown_turn) {  // a restyle redraws the eye even when nothing changed
++        _container->setRotation(turn);
++        _shown_turn = turn;
++    }
++    _brow->setHidden(!_thinking || !_visible);
++}
++
++/* -------------------------------------------------------------------------- */
++/*                                    Mouth                                   */
++/* -------------------------------------------------------------------------- */
++SagaMouth::SagaMouth(lv_obj_t* parent)
++    : _layer(parent, kMouthLeft, kMouthTop, kMouthWidth, kMouthHeight),
++      _motion(MouthGoal(Viseme::Rest, Mood::Neutral))
++{
++    draw(_motion.pose());
++}
++
++void SagaMouth::setPosition(const Vector2i& position)
++{
++    Element::setPosition(position);
++    _layer.move(map_range(_position.x, -100, 100, -kReach, kReach),
++                map_range(_position.y, -100, 100, -kReach, kReach));
++}
++
++void SagaMouth::setRotation(int rotation)
++{
++    Element::setRotation(rotation);
++    // Tenths of a degree, given either as -30 or as 3570.
++    int turn = rotation % 3600;
++    if (turn > 1800) turn -= 3600;
++    if (turn < -1800) turn += 3600;
++    _tilt = std::clamp(turn / 10.0f, -kMaxTilt, kMaxTilt);
++}
++
++void SagaMouth::setEmotion(const Emotion& emotion)
++{
++    if (getIgnoreEmotion()) {
++        return;
++    }
++    _mood = static_cast<Mood>(emotion);
++}
++
++void SagaMouth::setVisible(bool visible)
++{
++    Element::setVisible(visible);
++    _layer.setHidden(!visible);
++}
++
++void SagaMouth::_update()
++{
++    const int64_t now   = esp_timer_get_time();
++    const float seconds = std::clamp((now - _stepped_us) / 1e6f, 0.0f, 0.1f);
++    _stepped_us         = now;
++
++    // Follow the speaker, a little ahead of it. The next frame's poses can arrive after the lead has reached
++    // into it; the mouth then keeps its pose until they do. With no posed speech playing, it is open or shut.
++    Viseme heard;
++    if (Visemes().At(now + kLeadUs, heard)) {
++        _viseme = heard;
++    } else if (!Visemes().At(now, heard)) {
++        _viseme = getWeight() >= kOpenWeight ? Viseme::Schwa : Viseme::Rest;
++    }
++
++    MouthPose goal = MouthGoal(_viseme, _mood);
++    goal.tilt += _tilt;
++    const float rate = _viseme == Viseme::Rest ? MouthMotion::kRest : MouthMotion::kSpeech;
++    const MouthPose& pose = _motion.step(goal, rate, _viseme == Viseme::Closed, seconds);
++    if (Moved(pose, _drawn)) {
++        draw(pose);
++    }
++}
++
++void SagaMouth::draw(const MouthPose& pose)
++{
++    const Box before = _box;
++    _layer.clear(before);
++    MouthOutline(pose, kMouthCentre, _outline);
++    _box   = Fill(_outline, kMouthPoints, _layer.pixels(), _layer.stride(), kMouthHeight);
++    _drawn = pose;
++    _layer.redraw(before);
++    _layer.redraw(_box);
++}
+diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.h b/firmware/main/stackchan/avatar/skins/saga/saga.h
+new file mode 100644
+index 0000000..ef93a29
+--- /dev/null
++++ b/firmware/main/stackchan/avatar/skins/saga/saga.h
+@@ -0,0 +1,104 @@
++/*
++ * Saga's face for AI.AGENT: honey-amber eyes, a mouth that shapes each sound as the speaker plays it, and a
++ * Thinking look with the eyes up and aside under two brows.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++#pragma once
++#include "../default/default.h"
++#include <stackchan/lipsync/face.h>
++
++namespace stackchan::avatar {
++
++class SagaAvatar : public Avatar {
++public:
++    void init(lv_obj_t* parent, const lv_font_t* font = &lv_font_montserrat_16);
++    uitk::lvgl_cpp::Container* getPanel() const;
++
++private:
++    std::unique_ptr<uitk::lvgl_cpp::Container> _pannel;
++};
++
++/**
++ * @brief An amber shape on the face, drawn from 8-bit coverage
++ *
++ */
++class SagaLayer {
++public:
++    // The pixels from (left, top) on the 320 x 240 face.
++    SagaLayer(lv_obj_t* parent, int left, int top, int width, int height);
++    ~SagaLayer();
++
++    uint8_t* pixels() const;
++    int stride() const;
++    void clear(const lipsync::Box& box);
++    void redraw(const lipsync::Box& box);  // the pixels in box changed
++    void move(int x, int y);               // from where it was made
++    void setHidden(bool hidden);
++
++private:
++    lv_obj_t* _canvas;
++    lv_draw_buf_t* _buffer;
++    int _x, _y;
++};
++
++/**
++ * @brief The stock eye in amber. While thinking it holds one look, whatever else moves the eyes
++ *
++ */
++class SagaEye : public Feature {
++public:
++    SagaEye(lv_obj_t* parent, bool isLeftEye);
++    ~SagaEye();
++
++    void setPosition(const uitk::Vector2i& position) override;
++    void setWeight(int weight) override;
++    void setRotation(int rotation) override;
++    void setEmotion(const Emotion& emotion) override;
++    void setVisible(bool visible) override;
++    void setSize(int size) override;
++
++private:
++    void show();
++
++    bool _is_left_eye;
++    bool _thinking = false;
++    int _turn      = 0;  // tenths of a degree clockwise, as asked for
++    int _shown_turn = 0;
++
++    std::unique_ptr<uitk::lvgl_cpp::Container> _container;
++    std::unique_ptr<uitk::lvgl_cpp::Container> _eye;
++    std::unique_ptr<uitk::lvgl_cpp::Container> _eyelid;
++    std::unique_ptr<SagaLayer> _brow;
++};
++
++/**
++ * @brief The mouth. It follows the poses that arrive with speech; without them it is closed or, at weight 30
++ * and above, open
++ *
++ */
++class SagaMouth : public Feature {
++public:
++    explicit SagaMouth(lv_obj_t* parent);
++
++    void setPosition(const uitk::Vector2i& position) override;
++    void setRotation(int rotation) override;
++    void setEmotion(const Emotion& emotion) override;
++    void setVisible(bool visible) override;
++    void _update() override;
++
++private:
++    void draw(const lipsync::MouthPose& pose);
++
++    SagaLayer _layer;
++    lipsync::Mood _mood     = lipsync::Mood::Neutral;
++    lipsync::Viseme _viseme = lipsync::Viseme::Rest;
++    lipsync::MouthMotion _motion;
++    lipsync::MouthPose _drawn{};
++    lipsync::Box _box{};
++    float _tilt         = 0;  // degrees clockwise, from setRotation
++    int64_t _stepped_us = 0;
++    lipsync::Point _outline[lipsync::kMouthPoints];
++};
++
++}  // namespace stackchan::avatar
+diff --git a/firmware/main/stackchan/lipsync/face.cpp b/firmware/main/stackchan/lipsync/face.cpp
+new file mode 100644
+index 0000000..9c4d001
+--- /dev/null
++++ b/firmware/main/stackchan/lipsync/face.cpp
+@@ -0,0 +1,172 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++#include "face.h"
++#include <algorithm>
++#include <cmath>
++
++namespace stackchan::lipsync {
++
++namespace {
++
++constexpr float kPi = 3.14159265f;
++
++struct Shape {
++    float width, height, shoulder, taper, drop;
++    float mood;  // how much of the mood's bend, shift and narrowing this pose keeps
++};
++constexpr Shape kShapes[kVisemes] = {
++    {76, 4, 0.97f, 0, 0, 1},             // Rest
++    {76, 4, 0.97f, 0, 0, 1},             // Closed: P, B, M
++    {36, 8, 0.84f, 0, 0, 0.60f},         // Narrow: other consonants
++    {88, 14, 0.46f, 0, 0, 0.72f},        // EE
++    {54, 34, 0.26f, 0.12f, 5, 0.34f},    // AH
++    {25, 27, 0, 0, 3, 0.05f},            // OO
++    {65, 25, 0.35f, 0.12f, 4, 0.56f},    // EH
++    {48, 25, 0.23f, 0.07f, 4, 0.49f},    // Schwa
++    {39, 33, 0.06f, 0.05f, 5, 0.12f},    // OH
++};
++
++struct Look {
++    float bend, tilt, widen, x, y;
++};
++constexpr Look kLooks[] = {
++    {0, 0, 0, 0, 0},      // Neutral
++    {12, 0, 5, 0, -1},    // Happy: a smile
++    {-2, 0, -6, 0, -1},   // Angry: pressed
++    {-10, 0, -4, 0, 2},   // Sad: a frown
++    {-1, -1, -24, 6, 1},  // Doubt: short, off to one side, a little askew
++    {0, 0, -12, 0, 3},    // Sleepy: small and low
++};
++
++constexpr float MouthPose::* kParts[] = {&MouthPose::width, &MouthPose::height, &MouthPose::shoulder,
++                                         &MouthPose::taper, &MouthPose::bend,   &MouthPose::tilt,
++                                         &MouthPose::x,     &MouthPose::y};
++
++}  // namespace
++
++MouthPose MouthGoal(Viseme viseme, Mood mood)
++{
++    const Shape& shape = kShapes[static_cast<int>(viseme)];
++    const Look& look   = kLooks[static_cast<int>(mood)];
++    const bool closed  = viseme == Viseme::Rest || viseme == Viseme::Closed;
++    // The doubtful mouth is much shorter at rest. Speaking through it keeps a fifth of that.
++    const float widen = look.widen * (mood == Mood::Doubt && !closed ? 0.2f : 1);
++    return {shape.width + shape.mood * widen, shape.height,  shape.shoulder, shape.taper, look.bend * shape.mood,
++            look.tilt * shape.mood,           look.x,        shape.drop + look.y};
++}
++
++const MouthPose& MouthMotion::step(const MouthPose& goal, float rate, bool closure, float seconds)
++{
++    // A critically damped spring, solved exactly so the step length does not matter.
++    const float decay = std::exp(-rate * seconds);
++    for (const auto part : kParts) {
++        float& value = _pose.*part;
++        float& speed = _velocity.*part;
++        if (closure && (part == &MouthPose::height || part == &MouthPose::shoulder)) {
++            value = goal.*part;
++            speed = 0;
++            continue;
++        }
++        const float away = value - goal.*part;
++        const float pull = speed + rate * away;
++        value = goal.*part + (away + pull * seconds) * decay;
++        speed = (speed - rate * pull * seconds) * decay;
++    }
++    return _pose;
++}
++
++void MouthOutline(const MouthPose& pose, Point centre, Point* points)
++{
++    constexpr int kKnots = kMouthPoints / 2;
++    const float shoulder = std::clamp(pose.shoulder, 0.0f, 0.97f);
++    const float turn = pose.tilt * kPi / 180, cosine = std::cos(turn), sine = std::sin(turn);
++    const auto knot = [&](int i) -> Point {
++        const float angle = 2 * kPi * i / kKnots, u = std::cos(angle), v = std::sin(angle);
++        const float x = pose.width / 2 * u * (1 - pose.taper * v);
++        const float y = pose.height / 2 * v / std::sqrt(1 - shoulder * u * u) + pose.bend * (0.45f - u * u);
++        return {centre.x + pose.x + x * cosine - y * sine, centre.y + pose.y + x * sine + y * cosine};
++    };
++    // A smooth curve that the knots pull on: it runs through the middle of each side.
++    Point before = knot(kKnots - 1), at = knot(0);
++    for (int i = 0; i < kKnots; i++) {
++        const Point after = knot((i + 1) % kKnots);
++        points[2 * i]     = {(before.x + at.x) / 2, (before.y + at.y) / 2};
++        points[2 * i + 1] = {(before.x + 6 * at.x + after.x) / 8, (before.y + 6 * at.y + after.y) / 8};
++        before = at;
++        at     = after;
++    }
++}
++
++void StrokeOutline(Point from, Point control, Point to, float thickness, Point* points)
++{
++    constexpr int kSteps = 9, kCap = (kStrokePoints - 2 * (kSteps + 1)) / 2;
++    const float half = thickness / 2;
++    Point spine[kSteps + 1], across[kSteps + 1];
++    for (int i = 0; i <= kSteps; i++) {
++        const float t = static_cast<float>(i) / kSteps, s = 1 - t;
++        spine[i] = {s * s * from.x + 2 * s * t * control.x + t * t * to.x,
++                    s * s * from.y + 2 * s * t * control.y + t * t * to.y};
++        const float dx = s * (control.x - from.x) + t * (to.x - control.x);
++        const float dy = s * (control.y - from.y) + t * (to.y - control.y);
++        const float length = std::max(std::hypot(dx, dy), 1e-6f);
++        across[i] = {-dy / length * half, dx / length * half};
++    }
++    int count = 0;
++    const auto cap = [&](const Point& end, const Point& side) {  // half a circle, from one side round to the other
++        for (int i = 1; i <= kCap; i++) {
++            const float angle = kPi * i / (kCap + 1), cosine = std::cos(angle), sine = std::sin(angle);
++            points[count++] = {end.x + side.x * cosine + side.y * sine, end.y + side.y * cosine - side.x * sine};
++        }
++    };
++    for (int i = 0; i <= kSteps; i++) points[count++] = {spine[i].x + across[i].x, spine[i].y + across[i].y};
++    cap(spine[kSteps], across[kSteps]);
++    for (int i = kSteps; i >= 0; i--) points[count++] = {spine[i].x - across[i].x, spine[i].y - across[i].y};
++    cap(spine[0], {-across[0].x, -across[0].y});
++}
++
++Box Fill(const Point* points, int count, uint8_t* coverage, int width, int height)
++{
++    constexpr int kRows = 4;        // samples down each pixel; across, coverage is exact
++    constexpr int kCrossings = 16;  // an outline here crosses a row twice, or four times where it bends
++
++    float left = points[0].x, right = left, top = points[0].y, bottom = top;
++    for (int i = 1; i < count; i++) {
++        left   = std::min(left, points[i].x);
++        right  = std::max(right, points[i].x);
++        top    = std::min(top, points[i].y);
++        bottom = std::max(bottom, points[i].y);
++    }
++    const Box box = {std::clamp(static_cast<int>(std::floor(left)), 0, width),
++                     std::clamp(static_cast<int>(std::floor(top)), 0, height),
++                     std::clamp(static_cast<int>(std::ceil(right)), 0, width),
++                     std::clamp(static_cast<int>(std::ceil(bottom)), 0, height)};
++
++    for (int y = box.top; y < box.bottom; y++) {
++        for (int row = 0; row < kRows; row++) {
++            const float level = y + (row + 0.5f) / kRows;
++            float crossings[kCrossings];
++            int found = 0;
++            for (int i = 0; i < count && found < kCrossings; i++) {
++                const Point& a = points[i];
++                const Point& b = points[(i + 1) % count];
++                if ((a.y <= level) != (b.y <= level)) {
++                    crossings[found++] = a.x + (level - a.y) * (b.x - a.x) / (b.y - a.y);
++                }
++            }
++            std::sort(crossings, crossings + found);
++            for (int i = 0; i + 1 < found; i += 2) {
++                const float from = std::max(crossings[i], 0.0f);
++                const float to   = std::min(crossings[i + 1], static_cast<float>(width));
++                for (int x = static_cast<int>(from); x < to; x++) {
++                    const float inside = std::min(to, x + 1.0f) - std::max(from, static_cast<float>(x));
++                    uint8_t& pixel     = coverage[y * width + x];
++                    pixel = static_cast<uint8_t>(std::min(255, pixel + static_cast<int>(inside * 256 / kRows + 0.5f)));
++                }
++            }
++        }
++    }
++    return box;
++}
++
++}  // namespace stackchan::lipsync
+diff --git a/firmware/main/stackchan/lipsync/face.h b/firmware/main/stackchan/lipsync/face.h
+new file mode 100644
+index 0000000..20f7970
+--- /dev/null
++++ b/firmware/main/stackchan/lipsync/face.h
+@@ -0,0 +1,66 @@
++/*
++ * Saga lip-sync: the shape of the mouth for each pose and mood, how it moves, and how it is filled in.
++ * Plain C++ with no ESP-IDF or LVGL, so the host tests cover it.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++#pragma once
++#include "viseme.h"
++
++namespace stackchan::lipsync {
++
++enum class Mood : uint8_t { Neutral, Happy, Angry, Sad, Doubt, Sleepy };
++
++struct Point {
++    float x, y;
++};
++
++// The mouth's outline, in pixels on the 320 x 240 screen.
++struct MouthPose {
++    float width, height;
++    float shoulder;  // 0 is an ellipse; toward 1 the sides fill out into a bar
++    float taper;     // how far the lower half narrows toward the jaw
++    float bend;      // how far the corners rise above the middle; negative turns them down
++    float tilt;      // degrees clockwise
++    float x, y;      // where the centre sits, from the mouth's place on the face
++};
++
++// The shape to reach for a pose in a mood. A mood bends, shifts and narrows the closed mouth the most, and
++// rounder poses the least, so OO stays round on a happy face.
++MouthPose MouthGoal(Viseme viseme, Mood mood);
++
++// Moves the mouth toward its goal without overshoot, however often it is stepped.
++class MouthMotion {
++public:
++    static constexpr float kSpeech = 90;  // per second: 87% of the way in 40 ms from a standstill
++    static constexpr float kRest   = 32;  // easing shut after the last word
++
++    explicit MouthMotion(const MouthPose& pose) : _pose(pose) {}
++
++    // closure shuts the lips at once, so a P, B or M shows even when it lasts a single pose.
++    const MouthPose& step(const MouthPose& goal, float rate, bool closure, float seconds);
++    const MouthPose& pose() const { return _pose; }
++
++private:
++    MouthPose _pose;
++    MouthPose _velocity{};
++};
++
++inline constexpr int kMouthPoints = 96;
++inline constexpr int kStrokePoints = 30;
++
++// The mouth's outline around centre: kMouthPoints points.
++void MouthOutline(const MouthPose& pose, Point centre, Point* points);
++
++// The outline of a curved stroke with round ends, from one point to another past a control point:
++// kStrokePoints points.
++void StrokeOutline(Point from, Point control, Point to, float thickness, Point* points);
++
++struct Box {
++    int left, top, right, bottom;  // right and bottom are one past the last pixel; empty if right <= left
++};
++
++// Add a filled, anti-aliased outline to an 8-bit coverage image. Returns the pixels it could have touched.
++Box Fill(const Point* points, int count, uint8_t* coverage, int width, int height);
++
++}  // namespace stackchan::lipsync
+diff --git a/firmware/main/stackchan/lipsync/viseme.h b/firmware/main/stackchan/lipsync/viseme.h
+new file mode 100644
+index 0000000..09bbe2e
+--- /dev/null
++++ b/firmware/main/stackchan/lipsync/viseme.h
+@@ -0,0 +1,98 @@
++/*
++ * Saga lip-sync: the mouth poses that arrive with speech audio, and when each one is heard.
++ * Plain C++ with no ESP-IDF or LVGL, so the host tests cover it.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++#pragma once
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <mutex>
++
++namespace stackchan::lipsync {
++
++// One pose per 40 ms of speech. The bridge chooses them from the phonemes its voice speaks.
++enum class Viseme : uint8_t { Rest, Closed, Narrow, EE, AH, OO, EH, Schwa, OH };
++inline constexpr int kVisemes = 9;
++inline constexpr uint16_t kNoVisemes = 0xFFFF;  // audio that came without poses
++
++// In a session that negotiated saga_viseme_v1, each audio payload starts with a big-endian word 0x0ABC:
++// the poses for the first, second and last third of the frame. Opus data follows.
++inline bool ParseVisemes(const uint8_t* payload, size_t size, uint16_t& visemes)
++{
++    if (size < 3) return false;  // the word and at least one byte of Opus
++    const uint16_t word = static_cast<uint16_t>(payload[0] << 8 | payload[1]);
++    for (int shift = 0; shift < 12; shift += 4) {
++        if ((word >> shift & 0xF) >= kVisemes) return false;
++    }
++    if (word >> 12) return false;
++    visemes = word;
++    return true;
++}
++
++// Tells the face which pose the speaker is sounding right now.
++//
++// The speaker task reports each frame as it starts writing it. Writes block on a 60 ms DMA ring, so a frame
++// written while the one before is still playing starts exactly where that one ends. After a gap the ring is
++// empty, and a frame starts within one 10 ms DMA buffer of being written.
++class VisemeClock {
++public:
++    static constexpr int64_t kOutputLatencyUs = 10'000;
++
++    // Whether the server sends poses with this session's audio.
++    void SetEnabled(bool enabled) { enabled_ = enabled; }
++    bool enabled() const { return enabled_; }
++
++    // The speaker task is about to write a frame lasting duration_us that came with these poses.
++    void Play(uint16_t visemes, int64_t duration_us, int64_t now_us)
++    {
++        if (visemes == kNoVisemes || duration_us <= 0) return;
++        std::lock_guard lock(mutex_);
++        const int64_t start_us = now_us + kOutputLatencyUs > end_us_ ? now_us + kOutputLatencyUs : end_us_;
++        end_us_ = start_us + duration_us;
++        frames_[next_++ % frames_.size()] = {start_us, end_us_, visemes};
++    }
++
++    // Queued audio was discarded.
++    void Reset()
++    {
++        std::lock_guard lock(mutex_);
++        frames_ = {};
++        end_us_ = 0;
++    }
++
++    // The pose sounding at time_us. False when no speech with poses is playing then.
++    bool At(int64_t time_us, Viseme& pose) const
++    {
++        std::lock_guard lock(mutex_);
++        for (const auto& frame : frames_) {
++            if (time_us >= frame.start_us && time_us < frame.end_us) {
++                const auto third = (time_us - frame.start_us) * 3 / (frame.end_us - frame.start_us);
++                pose = static_cast<Viseme>(frame.visemes >> (8 - 4 * third) & 0xF);
++                return true;
++            }
++        }
++        return false;
++    }
++
++private:
++    struct Frame {
++        int64_t start_us = 0, end_us = 0;
++        uint16_t visemes = 0;
++    };
++    mutable std::mutex mutex_;
++    std::array<Frame, 4> frames_{};  // the frame playing, and the one or two written behind it
++    size_t next_ = 0;
++    int64_t end_us_ = 0;
++    std::atomic<bool> enabled_{false};
++};
++
++inline VisemeClock& Visemes()
++{
++    static VisemeClock clock;
++    return clock;
++}
++
++}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/motion/motion.cpp b/firmware/main/stackchan/motion/motion.cpp
 index 21e5468..7380bd8 100644
 --- a/firmware/main/stackchan/motion/motion.cpp
@@ -611,7 +1468,7 @@ index f621c64..09ec61d 100644
 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..3d0e202 100644
+index 1bad4f5..2de2e37 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
@@ -695,15 +1552,23 @@ index 1bad4f5..3d0e202 100644
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -98,8 +124,30 @@ index f2b9a00..68f01d1 100644
+@@ -98,8 +124,76 @@ index f2b9a00..68f01d1 100644
       void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
 +diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-+index 7f7582b..af2a1a7 100644
++index 7f7582b..5732d74 100644
 +--- a/main/audio/audio_service.cc
 ++++ b/main/audio/audio_service.cc
-+@@ -160,14 +160,15 @@ void AudioService::Start() {
++@@ -1,6 +1,7 @@
++ #include "audio_service.h"
++ #include <esp_log.h>
++ #include <cstring>
+++#include <stackchan/lipsync/viseme.h>
++
++ #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
++     (esp_ae_rate_cvt_cfg_t) {                                                                \
++@@ -160,14 +161,15 @@ void AudioService::Start() {
 +         "audio_output", 2048, this, 4, &audio_output_task_handle_);
 + #endif
 +
@@ -721,13 +1586,51 @@ index 1bad4f5..3d0e202 100644
 + }
 +
 + void AudioService::Stop() {
++@@ -348,6 +350,9 @@ void AudioService::AudioOutputTask() {
++             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
++         }
++
+++        // Saga lip-sync: tell the face which mouth poses this frame carries, as its samples go to the speaker.
+++        stackchan::lipsync::Visemes().Play(
+++            task.visemes, 1'000'000LL * task.pcm.size() / codec_->output_sample_rate(), esp_timer_get_time());
++         codec_->OutputData(task.pcm);
++
++         /* Update the last output time */
++@@ -405,6 +410,7 @@ void AudioService::OpusCodecTask() {
++             task.timestamp = packet->timestamp;
++             task.playback_id = packet->playback_id;
++             task.media_position_ms = packet->media_position_ms;
+++            task.visemes = packet->visemes;
++
++             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
++             bool decoded = false;
++@@ -809,6 +815,7 @@ void AudioService::ResetDecoder() {
++         audio_decode_queue_.clear();
++         audio_playback_queue_.clear();
++         audio_testing_queue_.clear();
+++        stackchan::lipsync::Visemes().Reset();
++         notify_drained = MarkPlaybackDrainedLocked();
++         audio_queue_cv_.notify_all();
++     }
++diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
++index f8b510f..aedf3df 100644
++--- a/main/audio/audio_service.h
+++++ b/main/audio/audio_service.h
++@@ -101,6 +101,7 @@ struct AudioTask {
++     uint32_t timestamp = 0;
++     uint32_t playback_id = 0;
++     uint32_t media_position_ms = 0;
+++    uint16_t visemes = 0xFFFF;
++ };
++
++ struct DebugStatistics {
  diff --git a/main/boards/common/esp_video.cc b/main/boards/common/esp_video.cc
 -index 2f31a49..4cf6f63 100644
 +index 2f31a49..9ddb972 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +158,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +204,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -779,7 +1682,7 @@ index 1bad4f5..3d0e202 100644
           return false;
       }
   
-@@ -151,7 +201,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +247,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -788,7 +1691,7 @@ index 1bad4f5..3d0e202 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +210,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +256,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -797,7 +1700,7 @@ index 1bad4f5..3d0e202 100644
           }
       }
   
-@@ -170,9 +220,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +266,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -832,7 +1735,7 @@ index 1bad4f5..3d0e202 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +252,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +298,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -850,7 +1753,7 @@ index 1bad4f5..3d0e202 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +277,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +323,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -885,7 +1788,7 @@ index 1bad4f5..3d0e202 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +315,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +361,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -1014,7 +1917,7 @@ index 1bad4f5..3d0e202 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +368,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +414,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -1086,7 +1989,7 @@ index 1bad4f5..3d0e202 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +447,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +493,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -1095,7 +1998,7 @@ index 1bad4f5..3d0e202 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +464,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +510,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
@@ -1140,7 +2043,7 @@ index 1bad4f5..3d0e202 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +505,14 @@ index f36d26a..0f3f383 100644
+@@ -402,6 +551,14 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -1155,6 +2058,144 @@ index 1bad4f5..3d0e202 100644
  diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
  index 9d1ff25..a94807f 100644
  --- a/main/boards/common/i2c_device.cc
+@@ -598,3 +755,137 @@ index eda3fd7..ce17ee5 100644
+      bool has_serial_number_ = false;
+      bool has_activation_challenge_ = false;
+      std::string current_version_;
++diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
++index cfa0dd2..65f4594 100644
++--- a/main/protocols/protocol.h
+++++ b/main/protocols/protocol.h
++@@ -14,6 +14,7 @@ struct AudioStreamPacket {
++     uint32_t playback_id = 0;
++     uint32_t media_position_ms = 0;
++     std::vector<uint8_t> payload;
+++    uint16_t visemes = 0xFFFF;  // Saga lip-sync: the frame's three mouth poses, if the server sent them
++ };
++
++ struct BinaryProtocol2 {
++diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
++index e0e3df9..b22b38f 100644
++--- a/main/protocols/websocket_protocol.cc
+++++ b/main/protocols/websocket_protocol.cc
++@@ -9,9 +9,12 @@
++ #include <cJSON.h>
++ #include <cstring>
++ #include "assets/lang_config.h"
+++#include <stackchan/lipsync/viseme.h>
++
++ #define TAG "WS"
++
+++using stackchan::lipsync::Visemes;
+++
++ WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
++
++ WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
++@@ -73,6 +76,7 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
++
++ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
++     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+++    Visemes().SetEnabled(false);
++     websocket_.reset();
++ }
++
++@@ -86,6 +90,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
++     }
++
++     error_occurred_ = false;
+++    Visemes().SetEnabled(false);  // until this server's hello offers lip-sync again
++
++     auto network = Board::GetInstance().GetNetwork();
++     websocket_ = network->CreateWebSocket(1);
++@@ -108,34 +113,37 @@ bool WebsocketProtocol::OpenAudioChannel() {
++     websocket_->OnData([this](const char* data, size_t len, bool binary) {
++         if (binary) {
++             if (on_incoming_audio_ != nullptr) {
++-                if (version_ == 2) {
++-                    BinaryProtocol2* bp2 = (BinaryProtocol2*)data;
++-                    bp2->version = ntohs(bp2->version);
++-                    bp2->type = ntohs(bp2->type);
++-                    bp2->timestamp = ntohl(bp2->timestamp);
++-                    bp2->payload_size = ntohl(bp2->payload_size);
++-                    auto payload = (uint8_t*)bp2->payload;
++-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
+++                // With Saga lip-sync the frame's mouth poses lead the Opus data. A packet whose length
+++                // or poses are wrong is dropped whole.
+++                auto deliver = [this](const uint8_t* payload, size_t size, uint32_t timestamp) {
+++                    uint16_t visemes = stackchan::lipsync::kNoVisemes;
+++                    if (Visemes().enabled()) {
+++                        if (!stackchan::lipsync::ParseVisemes(payload, size, visemes)) {
+++                            return;
+++                        }
+++                        payload += 2;
+++                        size -= 2;
+++                    }
+++                    auto packet = std::make_unique<AudioStreamPacket>(AudioStreamPacket{
++                         .sample_rate = server_sample_rate_,
++                         .frame_duration = server_frame_duration_,
++-                        .timestamp = bp2->timestamp,
++-                        .payload = std::vector<uint8_t>(payload, payload + bp2->payload_size)}));
+++                        .timestamp = timestamp,
+++                        .payload = std::vector<uint8_t>(payload, payload + size)});
+++                    packet->visemes = visemes;
+++                    on_incoming_audio_(std::move(packet));
+++                };
+++                if (version_ == 2) {
+++                    BinaryProtocol2* bp2 = (BinaryProtocol2*)data;
+++                    if (len >= sizeof(*bp2) && ntohl(bp2->payload_size) <= len - sizeof(*bp2)) {
+++                        deliver(bp2->payload, ntohl(bp2->payload_size), ntohl(bp2->timestamp));
+++                    }
++                 } else if (version_ == 3) {
++                     BinaryProtocol3* bp3 = (BinaryProtocol3*)data;
++-                    bp3->type = bp3->type;
++-                    bp3->payload_size = ntohs(bp3->payload_size);
++-                    auto payload = (uint8_t*)bp3->payload;
++-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
++-                        .sample_rate = server_sample_rate_,
++-                        .frame_duration = server_frame_duration_,
++-                        .timestamp = 0,
++-                        .payload = std::vector<uint8_t>(payload, payload + bp3->payload_size)}));
+++                    if (len >= sizeof(*bp3) && ntohs(bp3->payload_size) <= len - sizeof(*bp3)) {
+++                        deliver(bp3->payload, ntohs(bp3->payload_size), 0);
+++                    }
++                 } else {
++-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
++-                        .sample_rate = server_sample_rate_,
++-                        .frame_duration = server_frame_duration_,
++-                        .timestamp = 0,
++-                        .payload = std::vector<uint8_t>((uint8_t*)data, (uint8_t*)data + len)}));
+++                    deliver((const uint8_t*)data, len, 0);
++                 }
++             }
++         } else {
++@@ -160,6 +168,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
++
++     websocket_->OnDisconnected([this]() {
++         ESP_LOGI(TAG, "Websocket disconnected");
+++        Visemes().SetEnabled(false);
++         if (on_audio_channel_closed_ != nullptr) {
++             on_audio_channel_closed_();
++         }
++@@ -206,6 +215,7 @@ std::string WebsocketProtocol::GetHelloMessage() {
++     cJSON_AddBoolToObject(features, "aec", true);
++ #endif
++     cJSON_AddBoolToObject(features, "mcp", true);
+++    cJSON_AddBoolToObject(features, "saga_viseme_v1", true);
++     cJSON_AddItemToObject(root, "features", features);
++     AddTextFontCapabilities(root);
++     cJSON_AddStringToObject(root, "transport", "websocket");
++@@ -239,6 +249,11 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
++         ESP_LOGI(TAG, "Session ID: %s", session_id_.c_str());
++     }
++
+++    // Only a server that echoes the feature sends mouth poses ahead of each frame's Opus data.
+++    auto visemes = cJSON_GetObjectItem(cJSON_GetObjectItem(root, "features"), "saga_viseme_v1");
+++    Visemes().SetEnabled(cJSON_IsTrue(visemes));
+++    ESP_LOGI(TAG, "Lip-sync: %s", cJSON_IsTrue(visemes) ? "on" : "off");
+++
++     auto audio_params = cJSON_GetObjectItem(root, "audio_params");
++     if (cJSON_IsObject(audio_params)) {
++         auto sample_rate = cJSON_GetObjectItem(audio_params, "sample_rate");
 diff --git a/firmware/sdkconfig.defaults b/firmware/sdkconfig.defaults
 index e0b4d51..99393fa 100644
 --- a/firmware/sdkconfig.defaults
@@ -1168,13 +2209,18 @@ index e0b4d51..99393fa 100644
  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
  CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 diff --git a/firmware/tests/CMakeLists.txt b/firmware/tests/CMakeLists.txt
-index df2ecb5..bfda260 100644
+index df2ecb5..d2f3c3a 100644
 --- a/firmware/tests/CMakeLists.txt
 +++ b/firmware/tests/CMakeLists.txt
-@@ -16,3 +16,17 @@ target_include_directories(motion_math_test PRIVATE
+@@ -16,3 +16,22 @@ target_include_directories(motion_math_test PRIVATE
  target_compile_features(motion_math_test PRIVATE cxx_std_17)
 
  add_test(NAME motion_math_test COMMAND $<TARGET_FILE:motion_math_test>)
++
++add_executable(lipsync_test lipsync_test.cpp ../main/stackchan/lipsync/face.cpp)
++target_include_directories(lipsync_test PRIVATE ../main)
++target_compile_features(lipsync_test PRIVATE cxx_std_17)
++add_test(NAME lipsync_test COMMAND lipsync_test)
 +
 +# The servo tests use the same animation library as the device (installed by fetch_repos.py).
 +if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../components/smooth_ui_toolkit/CMakeLists.txt")
@@ -1503,6 +2549,249 @@ index 0000000..484fc6e
 +    check(servo.gestureStatus(5, false) == "stalled", "driver stall stops trajectory");
 +    TestServo limited(70, 50, 100);
 +    check(limited.startGesture(6, true) == "limited", "respect narrowed mechanical limits");
++}
+diff --git a/firmware/tests/lipsync_test.cpp b/firmware/tests/lipsync_test.cpp
+new file mode 100644
+index 0000000..6e334cc
+--- /dev/null
++++ b/firmware/tests/lipsync_test.cpp
+@@ -0,0 +1,237 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++#include <cmath>
++#include <cstdlib>
++#include <iostream>
++#include <vector>
++#include <stackchan/lipsync/face.h>
++
++namespace {
++
++using namespace stackchan::lipsync;
++
++void expect(bool ok, const char* label)
++{
++    if (!ok) {
++        std::cerr << label << '\n';
++        std::exit(1);
++    }
++}
++
++void expectNear(float actual, float expected, float within, const char* label)
++{
++    if (!(std::abs(actual - expected) <= within)) {
++        std::cerr << label << ": expected " << expected << ", got " << actual << '\n';
++        std::exit(1);
++    }
++}
++
++void expectPose(const VisemeClock& clock, int64_t time_us, Viseme expected, const char* label)
++{
++    Viseme pose;
++    expect(clock.At(time_us, pose) && pose == expected, label);
++}
++
++void expectSilent(const VisemeClock& clock, int64_t time_us, const char* label)
++{
++    Viseme pose;
++    expect(!clock.At(time_us, pose), label);
++}
++
++void testParse()
++{
++    // The same packet the bridge's tests check: closed, EE, OO, then Opus.
++    const uint8_t golden[] = {0x01, 0x35, 0x58};
++    uint16_t visemes = 0;
++    expect(ParseVisemes(golden, sizeof(golden), visemes) && visemes == 0x0135, "golden packet");
++
++    expect(!ParseVisemes(golden, 2, visemes), "poses with no audio");
++    const uint8_t unknown[] = {0x00, 0x09, 0x58};
++    expect(!ParseVisemes(unknown, sizeof(unknown), visemes), "a pose that does not exist");
++    const uint8_t plain[] = {0x58, 0x01, 0x35};  // Opus with no poses in front
++    expect(!ParseVisemes(plain, sizeof(plain), visemes), "the spare bits are zero");
++    expect(visemes == 0x0135, "a refused packet changes nothing");
++}
++
++void testClock()
++{
++    constexpr int64_t kFrame = 120'000, kThird = 40'000, kLatency = VisemeClock::kOutputLatencyUs;
++    VisemeClock clock;
++    expect(!clock.enabled(), "off until the server asks");
++
++    // Into silence: heard once the first DMA buffer has gone out.
++    const int64_t first = 1'000'000 + kLatency;
++    clock.Play(0x0135, kFrame, 1'000'000);
++    expectSilent(clock, first - 1, "before the first frame");
++    expectPose(clock, first, Viseme::Closed, "first third");
++    expectPose(clock, first + kThird, Viseme::EE, "second third");
++    expectPose(clock, first + 2 * kThird, Viseme::OO, "last third");
++    expectPose(clock, first + kFrame - 1, Viseme::OO, "end of the frame");
++    expectSilent(clock, first + kFrame, "after the only frame");
++
++    // Written while the first is still playing: it starts where the first ends.
++    clock.Play(0x0467, kFrame, 1'060'000);
++    expectPose(clock, first + kFrame, Viseme::AH, "frames chain");
++    expectPose(clock, first + 2 * kFrame - 1, Viseme::Schwa, "end of the chained frame");
++
++    // After an underrun the next frame starts afresh.
++    clock.Play(0x0888, kFrame, 2'000'000);
++    expectSilent(clock, 2'000'000, "the gap is silent");
++    expectPose(clock, 2'000'000 + kLatency, Viseme::OH, "after an underrun");
++
++    // Audio without poses says nothing, and does not hide what is playing.
++    clock.Play(kNoVisemes, kFrame, 2'050'000);
++    expectPose(clock, 2'000'000 + kLatency + kThird, Viseme::OH, "plain audio");
++    expectSilent(clock, 2'000'000 + kLatency + kFrame, "plain audio has no poses");
++
++    // A long reply: the frame playing is always there.
++    int64_t now = 3'000'000;
++    for (int i = 0; i < 20; i++, now += kFrame) {
++        clock.Play(i % 2 ? 0x0333 : 0x0555, kFrame, now);
++        expectPose(clock, 3'000'000 + kLatency + i * kFrame, i % 2 ? Viseme::EE : Viseme::OO, "long reply");
++    }
++
++    clock.Reset();
++    expectSilent(clock, 3'000'000 + kLatency + 19 * kFrame, "reset forgets queued audio");
++    clock.Play(0x0111, kFrame, now);
++    expectPose(clock, now + kLatency, Viseme::Closed, "reset starts afresh");
++}
++
++void testGoals()
++{
++    const MouthPose closed = MouthGoal(Viseme::Closed, Mood::Neutral);
++    expectNear(closed.width, 76, 0, "closed width");
++    expectNear(closed.height, 4, 0, "closed height");
++    expectNear(closed.bend, 0, 0, "closed bend");
++
++    // Thinking: short, to one side, a little askew.
++    const MouthPose thinking = MouthGoal(Viseme::Rest, Mood::Doubt);
++    expectNear(thinking.width, 52, 0, "thinking width");
++    expectNear(thinking.x, 6, 0, "thinking x");
++    expectNear(thinking.y, 1, 0, "thinking y");
++    expectNear(thinking.tilt, -1, 0, "thinking tilt");
++    expectNear(MouthGoal(Viseme::AH, Mood::Doubt).width, 54 - 24 * 0.2f * 0.34f, 1e-4f, "speaking while thinking");
++
++    // A smile bends the closed mouth fully and leaves OO almost round.
++    expectNear(MouthGoal(Viseme::Rest, Mood::Happy).bend, 12, 0, "smile");
++    expectNear(MouthGoal(Viseme::OO, Mood::Happy).bend, 0.6f, 1e-4f, "smiling OO");
++    expectNear(MouthGoal(Viseme::AH, Mood::Sad).y, 7, 0, "the jaw drops");
++}
++
++void testMotion()
++{
++    const MouthPose rest = MouthGoal(Viseme::Rest, Mood::Neutral), ah = MouthGoal(Viseme::AH, Mood::Neutral);
++    const auto opened = [&](const MouthPose& pose) { return (pose.height - rest.height) / (ah.height - rest.height); };
++
++    MouthMotion once(rest);
++    once.step(ah, MouthMotion::kSpeech, false, 0.04f);
++    expectNear(opened(once.pose()), 0.874f, 0.005f, "one pose's time opens the mouth 87%");
++
++    MouthMotion twice(rest);
++    twice.step(ah, MouthMotion::kSpeech, false, 0.02f);
++    twice.step(ah, MouthMotion::kSpeech, false, 0.02f);
++    expectNear(twice.pose().height, once.pose().height, 1e-3f, "the tick length does not matter");
++    expectNear(twice.pose().width, once.pose().width, 1e-3f, "the tick length does not matter");
++
++    MouthMotion settle(rest);
++    for (int i = 0; i < 50; i++) {
++        settle.step(ah, MouthMotion::kSpeech, false, 0.02f);
++        expect(settle.pose().height <= ah.height + 1e-3f, "no overshoot");
++    }
++    expectNear(settle.pose().height, ah.height, 1e-2f, "settles on the goal");
++
++    // P, B and M shut the lips within the tick, while the width still eases.
++    const MouthPose closed = MouthGoal(Viseme::Closed, Mood::Neutral);
++    settle.step(closed, MouthMotion::kSpeech, true, 0.02f);
++    expectNear(settle.pose().height, closed.height, 0, "closure height");
++    expectNear(settle.pose().shoulder, closed.shoulder, 0, "closure shoulder");
++    expect(settle.pose().width > ah.width && settle.pose().width < closed.width, "closure width eases");
++}
++
++void testFill()
++{
++    constexpr int kWidth = 112, kHeight = 72, kGuard = 3 * kWidth;
++    constexpr Point kCentre = {56, 30};
++    Point outline[kMouthPoints];
++    const auto render = [&](const MouthPose& pose, Point centre, Box& box) {
++        std::vector<uint8_t> image(kGuard + kWidth * kHeight + kGuard, 0);
++        MouthOutline(pose, centre, outline);
++        box = Fill(outline, kMouthPoints, image.data() + kGuard, kWidth, kHeight);
++        for (int i = 0; i < kGuard; i++) {
++            expect(image[i] == 0 && image[image.size() - 1 - i] == 0, "nothing outside the picture");
++        }
++        return std::vector<uint8_t>(image.begin() + kGuard, image.end() - kGuard);
++    };
++    const auto ink = [](const std::vector<uint8_t>& image) {
++        float sum = 0;
++        for (uint8_t pixel : image) sum += pixel;
++        return sum / 255;
++    };
++
++    Box box;
++    const MouthPose ah = MouthGoal(Viseme::AH, Mood::Neutral);
++    const auto open  = render(ah, kCentre, box);
++    expect(box.left >= 56 - 28 && box.right <= 56 + 28 && box.top >= 30 + 5 - 18 && box.bottom <= 30 + 5 + 18,
++           "the open mouth is where its pose says");
++    expect(ink(open) > 0.7f * ah.width * ah.height && ink(open) < ah.width * ah.height, "the open mouth is filled");
++    for (int y = 0; y < kHeight; y++) {
++        for (int x = 0; x < kWidth; x++) {
++            const int inside = y >= box.top && y < box.bottom && x >= box.left && x < box.right;
++            expect(inside || open[y * kWidth + x] == 0, "nothing outside the box");
++            expect(std::abs(open[y * kWidth + x] - open[y * kWidth + kWidth - 1 - x]) <= 2, "left matches right");
++        }
++    }
++    expect(open[35 * kWidth + 56] == 255, "solid in the middle");
++
++    // The closed mouth is a bar 76 by 4 with round ends.
++    const auto closed = render(MouthGoal(Viseme::Closed, Mood::Neutral), kCentre, box);
++    expectNear(ink(closed), 76 * 4, 76 * 4 * 0.1f, "closed mouth area");
++    expect(box.bottom - box.top <= 5, "closed mouth height");
++
++    // Every pose in every mood fits the picture, tilted as far as the face tilts it.
++    for (int mood = 0; mood < 6; mood++) {
++        for (int viseme = 0; viseme < kVisemes; viseme++) {
++            for (float tilt : {-10.0f, 10.0f}) {
++                MouthPose pose = MouthGoal(static_cast<Viseme>(viseme), static_cast<Mood>(mood));
++                pose.tilt += tilt;
++                render(pose, kCentre, box);
++                expect(box.left > 0 && box.top > 0 && box.right < kWidth && box.bottom < kHeight, "poses fit");
++            }
++        }
++    }
++
++    // One that hangs off the picture is cut at its edge.
++    render(ah, {-10, -5}, box);
++    expect(box.left == 0 && box.top == 0 && box.right > 0 && box.bottom > 0, "cut at the edge");
++    render(ah, {300, 300}, box);
++    expect(box.right <= box.left || box.bottom <= box.top, "off the picture");
++}
++
++void testStroke()
++{
++    constexpr int kWidth = 24, kHeight = 12;
++    Point stroke[kStrokePoints];
++    StrokeOutline({3, 5}, {11, 3}, {21, 9}, 3.4f, stroke);
++    std::vector<uint8_t> image(kWidth * kHeight, 0);
++    const Box box = Fill(stroke, kStrokePoints, image.data(), kWidth, kHeight);
++    expect(box.left >= 1 && box.right <= 23 && box.top >= 1 && box.bottom <= 11, "stroke bounds");
++    float sum = 0;
++    for (uint8_t pixel : image) sum += pixel;
++    // About its length times its thickness, with half a circle at each end.
++    expectNear(sum / 255, 19.2f * 3.4f + 3.14159f * 1.7f * 1.7f, 6, "stroke area");
++    expect(image[5 * kWidth + 12] == 255, "solid along the middle");
++}
++
++}  // namespace
++
++int main()
++{
++    testParse();
++    testClock();
++    testGoals();
++    testMotion();
++    testFill();
++    testStroke();
++    return 0;
 +}
 diff --git a/firmware/tests/stubs/hal/hal.h b/firmware/tests/stubs/hal/hal.h
 new file mode 100644

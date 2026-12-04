@@ -40,8 +40,12 @@ class Audio:
             raise ValueError("Invalid Opus packet")
         return self.decoder.decode(packet, self.max_samples)
 
-    def encode(self, pcm):
+    def encode(self, pcm, cues=None):
+        """One frame of PCM as a packet. cues is the frame's mouth word (see visemes.frame), sent ahead of the
+        Opus data to a robot that asked for lip-sync."""
         payload = self.encoder.encode(pcm, SAMPLES)
+        if cues is not None:
+            payload = struct.pack("!H", cues) + payload
         if self.version == 3:
             return struct.pack("!BBH", 0, 0, len(payload)) + payload
         if self.version == 2:

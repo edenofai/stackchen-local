@@ -83,9 +83,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             })
             await device.send_json({"type": "hello", "transport": "websocket", "version": 3,
                                     "audio_params": {"format": "opus", "channels": 1, "sample_rate": 16000},
-                                    "features": {"mcp": True}})
+                                    "features": {"mcp": True, "saga_viseme_v1": True}})
             hello = await device.receive_json()
             self.assertEqual(hello["audio_params"]["sample_rate"], 24000)
+            self.assertNotIn("features", hello)  # Realtime audio has no mouth cues, so lip-sync stays off
             api = await self.connected.get()
             config = (await self.events.get())["session"]
             self.assertEqual(config["audio"]["input"]["format"]["rate"], 24000)

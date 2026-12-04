@@ -31,6 +31,7 @@ def loaded(seconds):
 
 class Local:
     mic_rate = RATE  # the endpointer's rate, which Qwen3-ASR also expects
+    visemes = True  # Kokoro times every phoneme, so the robot's mouth can follow the words
 
     def __init__(self, speech, prompts, model, url, memory, reasoning):
         self.speech, self.prompts, self.model, self.url, self.memory_path = speech, prompts, model, url, memory
@@ -169,13 +170,13 @@ class Conversation:
             try:
                 spoken = []
                 while (item := await voiced.get()) is not None:
-                    sentence, pcm = item
+                    sentence, pcm, cues = item
                     if not spoken:
                         logging.info("First audio %.2fs after speech ended", time.perf_counter() - heard_at)
                     spoken.append(sentence)
                     await self.toolbox.speaking()
                     await self.device.send("tts", state="sentence_start", text=sentence)
-                    await self.device.play(pcm)
+                    await self.device.play(pcm, cues=cues)
                 await writer
             finally:  # wait for LangGraph to save what finished, so an abort can close the rest
                 writer.cancel()
@@ -200,7 +201,7 @@ class Conversation:
 
         async def voice():  # in its own task: LangGraph only starts a tool step once the stream is read again
             while (sentence := await lines.get()) is not None:
-                await voiced.put((sentence, await speech.synthesize(sentence, language)))
+                await voiced.put((sentence, *await speech.synthesize(sentence, language)))
 
         def say(sentences):
             for sentence in sentences:

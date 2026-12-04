@@ -18,6 +18,10 @@ class SagaReleaseTest(unittest.TestCase):
         vendor = additions("firmware/patches/xiaozhi-esp32.patch")
         self.assertRegex(vendor, r'(?m)^\+\s*"opus_codec",[^,]+, this, 4, &opus_codec_task_handle_\);$')
 
+    def test_patch_asks_for_lip_sync_by_the_name_the_bridge_answers(self):
+        self.assertIn('cJSON_AddBoolToObject(features, "saga_viseme_v1", true);',
+                      additions("firmware/patches/xiaozhi-esp32.patch"))
+
     def test_patch_bounds_servo_reads_before_touching_the_bus(self):
         servo = additions("firmware/main/stackchan/motion/servo.cpp")
         self.assertIn("else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {\n"

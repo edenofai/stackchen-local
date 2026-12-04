@@ -14,8 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
 
-from stackchan import agent, lmstudio, tools
-from stackchan.audio import FRAME_BYTES
+from stackchan import agent, lmstudio, tools, visemes
+from stackchan.audio import FRAME_BYTES, RATE, SAMPLES
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
@@ -32,6 +32,7 @@ class FakeSpeech:
     def __init__(self):
         self.transcripts, self.heard, self.spoken = [], [], []
         self.ready = {}
+        self.cues = [(visemes.REST, SAMPLES * 2)]  # the mouth poses of each sentence's two frames
 
     async def load(self):
         pass
@@ -42,7 +43,7 @@ class FakeSpeech:
 
     async def synthesize(self, text, language):
         self.spoken.append((text, language))
-        return bytes(FRAME_BYTES * 2)
+        return bytes(FRAME_BYTES * 2), self.cues
 
 
 def sse(*deltas, finish="stop"):
@@ -96,13 +97,14 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def connect(self, tools, device_id="robot-1"):
+    async def connect(self, tools, device_id="robot-1", **features):
         device = await self.client.ws_connect("/xiaozhi/ws", headers={
             "Authorization": "Bearer robot-secret", "Device-Id": device_id})
         await device.send_json({"type": "hello", "transport": "websocket", "version": 3,
                                 "audio_params": {"format": "opus", "channels": 1, "sample_rate": 16000},
-                                "features": {"mcp": True}})
-        self.assertEqual((await device.receive_json())["audio_params"]["sample_rate"], 24000)
+                                "features": {"mcp": True, **features}})
+        self.hello = await device.receive_json()
+        self.assertEqual(self.hello["audio_params"]["sample_rate"], 24000)
         init = (await device.receive_json())["payload"]
         await device.send_json({"type": "mcp", "payload": {"id": init["id"], "result": {}}})
         listing = (await device.receive_json())["payload"]
@@ -474,6 +476,33 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(device.receive(), 0.4)
             await device.close()
+
+    async def test_lip_sync_cues_travel_in_each_audio_frame(self):
+        self.speech.cues = [(visemes.CLOSED, 960), (visemes.EE, 960), (visemes.OO, 960), (visemes.REST, SAMPLES)]
+        speaker = opus.Decoder(RATE, 1)
+
+        async def first_frame(device):
+            self.replies = [sse({"content": "Peekaboo!"})]
+            await self.say(device, "Say peekaboo.")
+            while (message := await device.receive()).type != WSMsgType.BINARY:
+                pass
+            kind, _, size = struct.unpack("!BBH", message.data[:4])
+            self.assertEqual((kind, size), (0, len(message.data) - 4))
+            await self.reply(device)
+            await device.close()
+            return message.data[4:]
+
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([], saga_viseme_v1=True)
+            self.assertEqual(self.hello["features"], {"saga_viseme_v1": True})
+            payload = await first_frame(device)
+            self.assertEqual(payload[:2], bytes.fromhex("0135"))  # closed, EE, OO: 40 ms each
+            self.assertEqual(len(speaker.decode(payload[2:], SAMPLES)), FRAME_BYTES)
+            # A robot that did not ask, or asked with anything but true, gets the plain Opus it always did.
+            for asked in ({}, {"saga_viseme_v1": 1}):
+                device, _ = await self.connect([], "robot-2", **asked)
+                self.assertNotIn("features", self.hello)
+                self.assertEqual(len(speaker.decode(await first_frame(device), SAMPLES)), FRAME_BYTES)
 
     async def test_replies_are_logged(self):
         async with asyncio.timeout(10):

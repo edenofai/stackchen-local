@@ -1,0 +1,147 @@
+import json
+import struct
+import unittest
+from unittest import mock
+
+import opuslib_next as opus
+
+from stackchan.audio import Audio, FRAME_BYTES, RATE, SAMPLES
+from stackchan.device import Device
+from stackchan.visemes import (AFTER, AH, BEFORE, CLOSED, EE, GLIDES, NARROW, OO, REST, SCHWA, SLOT, SOUNDS, UNIT,
+                               frame, spans)
+from support import ROOT
+
+
+# Kokoro's own output for "Peekaboo!" in af_bella: its phonemes, and a duration for each plus one at either end.
+PEEKABOO = "pˈikəbˌu!", [17, 2, 2, 3, 3, 2, 2, 3, 15, 9, 1]
+VOCAB = set(SOUNDS) | set(GLIDES) | set(BEFORE) | set(AFTER)
+
+
+def timed(phonemes, durations, vocab=VOCAB):
+    return spans(phonemes, durations, vocab, sum(durations) * UNIT)
+
+
+def placed(runs, first=0):
+    """Runs as the (pose, first, last) spans that frame() reads."""
+    out = []
+    for pose, samples in runs:
+        out.append((pose, first, first + samples))
+        first += samples
+    return out
+
+
+class SpansTest(unittest.TestCase):
+    def test_each_sound_gets_its_pose_and_time(self):
+        # The stress marks' time goes to the vowels after them, and the silence at both ends is rest.
+        self.assertEqual(timed(*PEEKABOO), [
+            (REST, 17 * UNIT), (CLOSED, 2 * UNIT), (EE, 5 * UNIT), (NARROW, 3 * UNIT), (SCHWA, 2 * UNIT),
+            (CLOSED, 2 * UNIT), (OO, 18 * UNIT), (REST, 9 * UNIT), (REST, UNIT)])
+
+    def test_mandarin_tones_and_aspiration_lengthen_their_sound(self):
+        self.assertEqual(timed("tʰu↘", [4, 1, 2, 6, 3, 5]), [
+            (REST, 4 * UNIT), (NARROW, 3 * UNIT), (OO, 9 * UNIT), (REST, 5 * UNIT)])
+
+    def test_a_diphthong_glides_between_two_poses(self):
+        self.assertEqual(timed("bˈI", [1, 2, 1, 4, 1]), [
+            (REST, UNIT), (CLOSED, 2 * UNIT), (AH, 5 * UNIT // 2), (EE, 5 * UNIT - 5 * UNIT // 2), (REST, UNIT)])
+
+    def test_symbols_kokoro_drops_have_no_duration(self):
+        # Kokoro's vocabulary has ɡ (U+0261) but not the ASCII g, so "go" reaches it as "o".
+        self.assertEqual(timed("go", [1, 3, 1]), [(REST, UNIT), (SOUNDS["o"], 3 * UNIT), (REST, UNIT)])
+
+    def test_timing_that_does_not_add_up_is_refused(self):
+        phonemes, durations = PEEKABOO
+        self.assertIsNone(spans(phonemes, durations[:-1], VOCAB, sum(durations) * UNIT))
+        self.assertIsNone(spans(phonemes, durations, VOCAB, sum(durations) * UNIT + 1))
+
+    def test_every_symbol_kokoro_can_speak_has_a_pose(self):
+        config = ROOT / "models/Kokoro-82M-bf16/config.json"
+        if not config.exists():
+            self.skipTest("Kokoro has not been downloaded")
+        self.assertEqual(set(json.loads(config.read_text(encoding="utf-8"))["vocab"]), VOCAB)
+
+
+class FrameTest(unittest.TestCase):
+    def test_peekaboo_is_the_reviewed_sequence(self):
+        cues = placed(timed(*PEEKABOO))
+        words = [frame(cues, start) for start in range(0, cues[-1][2], SAMPLES)]
+        self.assertEqual([f"{word:04x}" for word in words], [
+            "0000", "0000", "0000", "0001", "0333", "0227", "0155", "0555", "0555", "0555", "0500", "0000", "0000"])
+
+    def test_a_brief_closure_always_shows_once(self):
+        vowel = 10 * SLOT
+        for offset in range(0, SAMPLES + SLOT, 120):  # a 25 ms closure slid across slot and frame edges
+            cues = placed([(AH, vowel + offset), (CLOSED, UNIT), (AH, vowel)])
+            shown = [frame(cues, start) >> shift & 0xF
+                     for start in range(0, 2 * vowel + SAMPLES, SAMPLES) for shift in (8, 4, 0)]
+            self.assertEqual(shown.count(CLOSED), 1, offset)
+            self.assertEqual(shown.index(CLOSED), (vowel + offset + UNIT // 2) // SLOT, offset)
+
+    def test_audio_without_cues_is_at_rest(self):
+        self.assertEqual(frame(placed([(OO, SLOT + 1)]), 0), 0x0500)  # one sample does not fill the second slot
+        self.assertEqual(frame([], 0), 0)
+
+
+class Socket:
+    closed = False
+
+    def __init__(self):
+        self.packets = []
+
+    async def send_json(self, data):
+        pass
+
+    async def send_bytes(self, data):
+        self.packets.append(data)
+
+
+class DeviceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.multiple(Device, LEAD=1e9, SETTLE=0))  # send without pacing
+
+    def device(self):
+        socket = Socket()
+        hello = {"version": 3, "features": {"saga_viseme_v1": True}}
+        return Device(socket, hello, "http://bridge/xiaozhi/vision", visemes=True), socket
+
+    @staticmethod
+    def words(socket):
+        return [packet[4:6].hex() for packet in socket.packets]
+
+    async def test_cues_do_not_depend_on_how_the_audio_arrives(self):
+        runs = timed(*PEEKABOO)
+        samples = sum(length for _, length in runs)
+        whole, socket = self.device()
+        await whole.play(bytes(samples * 2), flush=True, cues=runs)
+        expected = self.words(socket)
+        self.assertEqual(expected[3:7], ["0001", "0333", "0227", "0155"])
+        self.assertEqual(len(expected), -(-samples // SAMPLES))  # the last, partial frame is padded out at rest
+
+        pieces, socket = self.device()
+        for run in runs:  # one sound at a time, as short sentences would arrive
+            await pieces.play(bytes(run[1] * 2), cues=[run])
+        await pieces.play(b"", flush=True)
+        self.assertEqual(self.words(socket), expected)
+
+    async def test_the_cue_word_leads_the_opus_data(self):
+        device, socket = self.device()
+        await device.play(bytes(FRAME_BYTES), cues=[(CLOSED, SLOT), (EE, SLOT), (OO, SLOT)])
+        kind, _, size = struct.unpack("!BBH", socket.packets[0][:4])
+        self.assertEqual((kind, size, socket.packets[0][4:6]), (0, len(socket.packets[0]) - 4, b"\x01\x35"))
+        self.assertEqual(len(opus.Decoder(RATE, 1).decode(socket.packets[0][6:], SAMPLES)), FRAME_BYTES)
+        for version, header in ((1, 0), (2, 16)):
+            self.assertEqual(Audio(version).encode(bytes(FRAME_BYTES), 0x0135)[header:header + 2], b"\x01\x35")
+
+    async def test_an_interrupted_reply_leaves_no_cues_behind(self):
+        device, socket = self.device()
+        await device.play(bytes(SLOT * 2), cues=[(OO, SLOT)])  # too short to send
+        await device.stop()
+        await device.play(bytes(FRAME_BYTES))
+        self.assertEqual(self.words(socket), ["0000"])
+
+    async def test_a_robot_without_lip_sync_gets_plain_opus(self):
+        socket = Socket()
+        device = Device(socket, {"version": 3, "features": {"mcp": True}}, "http://bridge/xiaozhi/vision",
+                        visemes=True)
+        await device.play(bytes(FRAME_BYTES), cues=[(OO, SAMPLES)])
+        self.assertEqual(len(opus.Decoder(RATE, 1).decode(socket.packets[0][4:], SAMPLES)), FRAME_BYTES)

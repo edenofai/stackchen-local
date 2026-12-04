@@ -19,6 +19,7 @@ from support import copy_settings, make_prompts
 
 class Backend:
     mic_rate = 16000
+    visemes = False
 
     async def start(self):
         pass

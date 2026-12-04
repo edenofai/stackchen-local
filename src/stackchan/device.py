@@ -7,6 +7,7 @@ import uuid
 
 from aiohttp import WSMsgType
 
+from . import visemes
 from .audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from .camera import Camera
 from .tools import HEAD
@@ -25,12 +26,14 @@ class Device:
     # After "tts start" the device discards audio until its main loop has switched to speaking.
     SETTLE = 0.15
 
-    def __init__(self, ws, hello, vision_url, mic_rate=RATE, device_id=None):
+    def __init__(self, ws, hello, vision_url, mic_rate=RATE, device_id=None, visemes=False):
         self.ws = ws
         self.id = device_id or "stackchan"  # XiaoZhi firmware sends its MAC address as Device-Id
         self.session_id = uuid.uuid4().hex
         self.audio = Audio(hello["version"], mic_rate)
         self.has_mcp = hello.get("features", {}).get("mcp", False)
+        # Lip-sync: the backend has mouth cues to send and this robot's firmware asked for them.
+        self.visemes = visemes and hello.get("features", {}).get("saga_viseme_v1") is True
         self.camera = Camera(f"{vision_url}/{self.session_id}")
         self.tools = set()
         self.discovered = asyncio.Event()  # set once discover() is done, whatever it found
@@ -40,6 +43,8 @@ class Device:
         self._request_id = 0
         self._pending = {}
         self._pcm = bytearray()
+        self._cues = []  # (pose, first, last) for the audio in _pcm, in samples counted from _at
+        self._at = 0  # where _pcm starts on that count
         self._clock = None
         self._started = 0
         self._waited = []
@@ -73,9 +78,10 @@ class Device:
         await self.ws.send_json({"type": kind, "session_id": self.session_id, **fields})
 
     async def hello(self):
+        features = {"features": {"saga_viseme_v1": True}} if self.visemes else {}
         await self.send("hello", transport="websocket", version=self.audio.version,
                         audio_params={"format": "opus", "sample_rate": RATE,
-                                      "channels": 1, "frame_duration": FRAME_MS})
+                                      "channels": 1, "frame_duration": FRAME_MS}, **features)
 
     async def rpc(self, method, params, timeout=5, *, wait_for_reply=True):
         self._request_id += 1
@@ -157,15 +163,24 @@ class Device:
             self._started = asyncio.get_running_loop().time()
             await self.send("tts", state="start")
 
-    async def play(self, pcm, flush=False):
+    async def play(self, pcm, flush=False, cues=()):
         """Send 24 kHz PCM as Opus frames, paced just ahead of real time. flush pads out and sends the last partial
-        frame, as where a reply's audio ends. Speech lasts until stop(), so tool calls can run in its gaps."""
+        frame, as where a reply's audio ends. Speech lasts until stop(), so tool calls can run in its gaps.
+        cues are the PCM's mouth poses as (pose, samples) runs; a robot with lip-sync gets them in each frame."""
         epoch = self._epoch
+        first = self._at + len(self._pcm) // 2
+        for pose, samples in cues:
+            self._cues.append((pose, first, first + samples))
+            first += samples
         self._pcm.extend(pcm)
         loop = asyncio.get_running_loop()
         while epoch == self._epoch and (len(self._pcm) >= FRAME_BYTES or (flush and self._pcm)):
             frame = bytes(self._pcm[:FRAME_BYTES]).ljust(FRAME_BYTES, b"\0")
             del self._pcm[:FRAME_BYTES]
+            # The frame's poses are settled here with its audio, before anything below can wait.
+            mouth = visemes.frame(self._cues, self._at) if self.visemes else None
+            self._at += SAMPLES
+            self._cues = [cue for cue in self._cues if cue[2] > self._at]
             await self.start_speaking()
             if self._clock is None:
                 await asyncio.sleep(self._started + self.SETTLE - loop.time())
@@ -175,7 +190,7 @@ class Device:
             elif (idle := loop.time() - self._clock - self.sent_samples / RATE) > 0:
                 self._clock += idle  # the device played everything and went quiet; this frame starts now
                 self._waited.append(idle)
-            await self.ws.send_bytes(self.audio.encode(frame))
+            await self.ws.send_bytes(self.audio.encode(frame, mouth))
             self.sent_samples += SAMPLES
             queued = self._clock + self.sent_samples / RATE - loop.time()
             if queued > self.LEAD:
@@ -190,6 +205,7 @@ class Device:
     async def stop(self):
         self._epoch += 1
         self._pcm.clear()
+        self._cues.clear()
         if self.speaking:
             self.speaking = False
             self.note_activity()

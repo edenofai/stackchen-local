@@ -12,7 +12,8 @@ from .status import Robots, announce
 
 
 def make_app(token, backend, admin=None):
-    """backend provides mic_rate and async start(), stop(), session(device) and describe(). admin adds /admin."""
+    """backend provides mic_rate, visemes (whether it sends lip-sync cues) and async start(), stop(),
+    session(device) and describe(). admin adds /admin."""
     cameras = {}
     robots = Robots()
 
@@ -42,7 +43,8 @@ def make_app(token, backend, admin=None):
             # Some device WebSocket clients omit the nondefault port from Host.
             host, port, *_ = request.transport.get_extra_info("sockname")
             vision_url = URL.build(scheme="http", host=host, port=port, path="/xiaozhi/vision")
-            device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"))
+            device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"),
+                            backend.visemes)
             cameras[device.session_id] = device.camera
             robots.connected(device)
             await device.hello()
