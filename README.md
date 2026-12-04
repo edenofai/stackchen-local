@@ -28,7 +28,7 @@ Run one bridge at a time. Stop the running bridge before switching modes.
 
 Qwen3-ASR listens, an LM Studio model handles the conversation, and Kokoro speaks. Audio, photos, and reasoning stay on your Mac. Add `TAVILY_API_KEY` to send web searches to Tavily.
 
-Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge defaults to `qwen/qwen3.6-35b-a3b`. To switch, pick another model under **Local agent** in the [console](#chapter-5-tune-stackchan), which lists LM Studio’s models. Choose one with tool use, and a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
+Start LM Studio’s server at `http://127.0.0.1:1234` from its **Developer** tab. The bridge uses the model named in `settings.json` under `local.model`. To switch, pick another model under **Local agent** in the [console](#chapter-5-tune-stackchan), which lists LM Studio’s models. Choose one with tool use, and a vision model for camera questions. For faster replies, choose a **Discover** catalog model that honors the bridge’s request to disable thinking. [LM Studio server guide](https://lmstudio.ai/docs/developer/core/server)
 
 ```sh
 uv sync --locked --extra local
@@ -67,7 +67,8 @@ uv run --locked --env-file .env stackchan
 | Say | What happens |
 | --- | --- |
 | “Smile, look left, and say hello.” | StackChan changes expression, turns its head, and speaks. |
-| “Nod.” / “Shake your head.” | StackChan nods or shakes three times and returns to its starting angle within its head limits. The [1.6.2 motion patch](patches/stackchan-v1.6.2-smooth-motion.patch) times the strokes on the robot. On older firmware the bridge uses head-angle commands and position feedback. |
+| “Nod.” | `nod` tilts the head 8° and back three times. |
+| “Shake your head.” | `shake_head` turns the head up to 8° to each side three times, then returns to its starting angle. |
 | “What am I holding?” | StackChan takes one photo for the active model. The bridge handles the JPEG in memory. |
 | “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
@@ -76,9 +77,21 @@ Head movement and camera access depend on the tools the firmware exposes. StackC
 
 In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
 
+### How head gestures work
+
+Local and Realtime offer the same two gesture tools. Both take no arguments and use the robot’s measured starting angle, adjusted to stay within its head limits.
+
+With the 1.6.2 motion patch, StackChan eases into and out of each stroke over 400 ms, updating the servo every 20 ms. It checks the head position before reversing, so the next stroke can start without a Wi-Fi round trip. Commit `3f98e27` is the revision tested on hardware with three nods and three shakes. To install a firmware change, build and flash the patched firmware image to the robot. [Firmware patch](patches/stackchan-v1.6.2-smooth-motion.patch)
+
+The bridge prefers each robot’s native gesture tool when available. It can also perform the gesture on older firmware that exposes both `set_head_angles` and `get_head_angles`. In that case the Mac sends each target and waits for a position reading before reversing, so Wi-Fi latency affects the rhythm. [Bridge gesture code](src/stackchan/tools.py)
+
+For still photos, apply the motion patch and then the camera patch to a fresh 1.6.2 checkout before running `firmware/fetch_repos.py` and building the firmware. Once yaw and pitch report rest, the camera holds new head movements for 200 ms, checks both axes again, and captures a fresh frame before releasing the hold. If the head stays busy for six seconds, the photo request fails. [Still-photo patch](patches/stackchan-v1.6.2-still-photo.patch)
+
+The uploader reads directly from the JPEG buffer and writes at most 4 KiB at a time. The patch also places static network buffers in external RAM to leave internal RAM available for the upload. If you reuse an existing firmware `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` there before rebuilding.
+
 ## Chapter 5. Tune StackChan
 
-The bridge serves a console that shows how StackChan is doing and edits its prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly. The console needs the running bridge, so opening `src/stackchan/web/index.html` from disk shows an unstyled page with no data.
+The bridge serves a console that shows how StackChan is doing and edits its prompts and settings. Start the bridge, open `http://127.0.0.1:12800/admin`, and enter `STACKCHAN_TOKEN`. The bridge prints this address when it starts. From another device, use your Mac’s LAN address. Opening `/admin#token=<STACKCHAN_TOKEN>` signs in directly.
 
 - **Home** shows StackChan’s connection, battery, Wi-Fi, and firmware alongside the bridge’s active models and log. It refreshes when you return to it and once a minute while visible. The log shows the newest entries first. Use **Warnings and errors only** to filter it.
 

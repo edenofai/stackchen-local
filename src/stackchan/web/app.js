@@ -62,7 +62,7 @@ function toast(message) {  // errors only: confirmations show in the save bars
 function badges(usedBy, mini) {
   return usedBy.map((mode) => h("span", { class: `${mini ? "mini" : "badge"} ${mode}`,
                                           title: mini ? `Only in ${MODES[mode]} mode` : null },
-                                mini ? MODES[mode][0] : MODES[mode]));
+                                mini ? mode.toUpperCase() : MODES[mode]));
 }
 
 function counts(text) {

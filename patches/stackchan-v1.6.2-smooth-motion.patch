@@ -268,7 +268,6 @@
 +    _stroke = 1;
 +    _frame = 0;
 +    _last_command = measured;
-+    _measured_stroke_start = measured;
 +    _feedback_retry_since.reset();
 +    stop_motion_at_angle(measured);
 +    setTorqueEnabled(true);
@@ -334,9 +333,10 @@
 +            }
 +            // Allow load error only after real travel in the commanded direction.
 +            // Keep the final return to the starting pose within 2 degrees.
-+            const int stroke = target - _waypoints[_stroke - 1];
++            const int start = _waypoints[_stroke - 1];
++            const int stroke = target - start;
 +            const int length = std::abs(stroke);
-+            const int progress = stroke > 0 ? measured - _measured_stroke_start : _measured_stroke_start - measured;
++            const int progress = stroke > 0 ? measured - start : start - measured;
 +            if (_stroke + 1 == _waypoint_count || std::abs(measured - target) > std::min(40, length / 2) ||
 +                2 * progress < length) {
 +                finish_gesture("missed_target", measured);
@@ -344,11 +344,11 @@
 +            }
 +        }
 +        _feedback_retry_since.reset();
-+        _measured_stroke_start = measured;
 +        if (++_stroke == _waypoint_count) {
 +            finish_gesture("done", _last_command);
 +            return;
 +        }
++        _waypoints[_stroke - 1] = measured;  // Interpolate the next stroke from the actual pose.
 +        _frame = 0;
 +    }
 +
@@ -388,7 +388,7 @@
      /**
       * @brief Move to angle
       *
-@@ -179,6 +191,24 @@
+@@ -179,6 +191,23 @@
      void update_angle_anim_target(int angle);
      void stop_motion_at_angle(int angle);
 +    void record_write_tick();
@@ -403,7 +403,6 @@
 +    unsigned _stroke = 0;
 +    unsigned _frame = 0;
 +    int _last_command = 0;
-+    int _measured_stroke_start = 0;
 +    int _feedback_hold = 0;  // Best known pose while an endpoint retry is pending.
 +    std::optional<uint32_t> _feedback_retry_since;
 +
@@ -433,7 +432,7 @@
 +endif()
 --- /dev/null
 +++ b/firmware/tests/head_gesture_test.cpp
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,261 @@
 +#include <cstdlib>
 +#include <iostream>
 +#include <vector>
@@ -454,6 +453,7 @@
 +    bool feedback = true;
 +    bool stuck = false;
 +    bool stall = false;
++    std::optional<int> stall_above;
 +    int bad_reads = 0;
 +    int reads = 0;
 +    bool torque = false;
@@ -483,7 +483,7 @@
 +        record_write_tick();
 +        commands.push_back(angle);
 +        GetHAL().now += ack_delay_ms;
-+        if (stall) stop_motion_at_angle(measured);
++        if (stall || (stall_above && angle > *stall_above)) stop_motion_at_angle(measured);
 +        else if (!stuck) measured = angle;
 +    }
 +    void tick(unsigned ms = 20) {
@@ -560,11 +560,26 @@
 +    servo.measured = 90;  // Moved 4 degrees from 5 towards 13, then stopped exactly between endpoints.
 +    servo.tick();
 +    servo.tick();
-+    check(servo.gestureRunning(), "accept measured travel on a loaded intermediate stroke");
++    check(servo.gestureRunning() && servo.commands.back() == 90,
++          "accept measured travel on a loaded intermediate stroke");
 +    for (int i = 1; i < 20; ++i) servo.tick();
 +    servo.tick();
 +    servo.tick();
 +    check(servo.gestureStatus(1, false) == "missed_target", "stationary midpoint cannot pass opposite stroke");
++
++    TestServo pitch(50, 30, 870);
++    pitch.startGesture(1, true);
++    for (int i = 0; i < 20; ++i) pitch.tick();
++    pitch.measured = 90;
++    pitch.stall_above = 90;  // Re-issuing a target past the physical stop triggers pitch stall protection.
++    pitch.tick();
++    pitch.tick();
++    check(pitch.gestureRunning() && pitch.commands.back() == 90,
++          "reverse from the measured angle without triggering a pitch stall");
++    for (int i = 1; i < 20; ++i) pitch.tick();
++    check(pitch.gestureRunning() && pitch.measured == 50, "complete the return stroke after a short dip");
++    pitch.tick();
++    check(pitch.gestureRunning(), "advance past the return endpoint");
 +
 +    TestServo home(50, 30, 870);
 +    home.startGesture(2, true);
