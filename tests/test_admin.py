@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from stackchan.admin import Admin
 from stackchan.device import Device
 from stackchan.server import make_app
-from stackchan.settings import SettingsFile
+from stackchan.settings import SettingsFile, settings
 from stackchan.status import INFO, STATUS, Log, Robots, Terminal, announce, row
 from stackchan.tools import HEAD, SEARCH_INSTRUCTIONS
 from support import copy_settings, make_prompts
@@ -168,6 +168,22 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         _, body, _ = await self.api("GET", "/admin/api/settings")
         self.assertTrue(body["restart_needed"])  # the running bridge still has the old values
         self.assertEqual((await self.api("PUT", "/admin/api/settings", {"data": data}, etag))[0], 412)
+
+    async def test_speech_bubble_in_older_settings(self):
+        self.enterContext(mock.patch.object(settings.speech, "show_speech_bubble", False))
+        data = json.loads(self.settings_file.read_text(encoding="utf-8"))
+        data["speech"].pop("show_speech_bubble", None)
+        self.settings_file.write_text(json.dumps(data), encoding="utf-8")
+        path = "/admin/api/settings"
+        _, body, tag = await self.api("GET", path)
+        self.assertIs(body["data"]["speech"]["show_speech_bubble"], False)
+        self.assertFalse(body["restart_needed"])
+        for enabled in (True, False):
+            body["data"]["speech"]["show_speech_bubble"] = enabled
+            self.assertEqual((await self.api("PUT", path, {"data": body["data"]}, tag))[0], 200)
+            _, body, tag = await self.api("GET", path)
+            self.assertIs(body["data"]["speech"]["show_speech_bubble"], enabled)
+            self.assertIs(body["restart_needed"], enabled)
 
     async def test_lmstudio_models(self):
         async def models(request):

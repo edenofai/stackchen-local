@@ -404,7 +404,10 @@ pre.preview {
 .fields > .field, .fields > .subsection { padding: 18px 0; border-top: 1px solid var(--line); }
 .fields > :first-child { border-top: 0; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px 32px; align-items: start; }
-.field-text label { display: block; font-weight: 600; font-size: 14px; }
+.field-text label, .field-text > span { display: block; font-weight: 600; font-size: 14px; }
+.field:has([role="radiogroup"]) { align-items: center; }
+.field [role="radiogroup"] label { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.field input[type="radio"] { margin: 0; }
 .help { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .help.warn { margin-top: 6px; color: var(--warn); }
 .error { margin: 6px 0 0; color: var(--danger); font-size: 13px; font-weight: 600; }
@@ -418,7 +421,7 @@ pre.preview {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .field input[type="number"] { max-width: 160px; font-variant-numeric: tabular-nums; }
-.field input:focus, .field select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 4px var(--focus-ring); }
+.field input:not([type="radio"]):focus, .field select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 4px var(--focus-ring); }
 .field.invalid input, .field.invalid select { border-color: var(--danger); }
 .subsection-head h3 { margin: 0; font-size: 14.5px; }
 .subsection-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }

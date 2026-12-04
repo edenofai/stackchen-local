@@ -682,11 +682,17 @@ function choices(key, node, value) {
 function field(path, node, value) {
   const id = `f-${path.join("-")}`;
   const key = path.join(".");
+  const title = node.title || path.at(-1);
   const options = choices(key, node, value);
   let control;
   if (options) {
     control = h("select", { id, onchange: (event) => setValue(path, event.target.value) },
       options.map((option) => h("option", { value: option.value, selected: option.value === value }, option.label)));
+  } else if (node.type === "boolean") {
+    control = h("div", { role: "radiogroup", "aria-labelledby": id },
+      [true, false].map((choice) => h("label", {},
+        h("input", { type: "radio", name: key, value: String(choice), checked: value === choice,
+                     onchange: () => setValue(path, choice) }), choice ? "Yes" : "No")));
   } else if (node.type === "integer") {
     control = h("input", { id, type: "number", step: "1", inputmode: "numeric", min: node.minimum, max: node.maximum,
                            value: value ?? "",
@@ -699,7 +705,7 @@ function field(path, node, value) {
   const message = h("p", { class: "error", hidden: true });
   const box = h("div", { class: "field" },
     h("div", { class: "field-text" },
-      h("label", { for: id }, node.title || path.at(-1)),
+      node.type === "boolean" ? h("span", { id }, title) : h("label", { for: id }, title),
       node.description ? h("p", { class: "help" }, node.description) : null),
     h("div", { class: "field-control" }, control, note ? h("p", { class: "help warn" }, note) : null, message));
   fields.set(key, { box, message });

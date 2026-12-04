@@ -20,6 +20,7 @@ from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
+from stackchan.settings import settings
 from stackchan.speech import kokoro_voice
 from stackchan.tools import HEAD, NATIVE_GESTURES
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
@@ -61,6 +62,7 @@ def call(name, arguments, index=0):
 
 class LocalTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(mock.patch.object(settings.speech, "show_speech_bubble", False))
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop("TAVILY_API_KEY", None)
         self.memory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memory.sqlite"
@@ -151,9 +153,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             events, frames = await self.reply(device)
             self.assertEqual(events[:2], [("stt", "Hello! Look left."), ("tts", "start")])
             # The greeting plays while the face changes and the head turns.
-            self.assertEqual(sorted(events[2:]), [("llm", "happy"), ("mcp", None), ("tts", "sentence_start"),
-                                                  ("tts", "sentence_start"), ("tts", "stop")])
-            self.assertEqual(events[-2:], [("tts", "sentence_start"), ("tts", "stop")])
+            self.assertEqual(sorted(events[2:-1]), [("llm", "happy"), ("mcp", None)])
+            self.assertEqual(events[-1], ("tts", "stop"))
             self.assertEqual(self.speech.spoken, [("Hi there!", "english"), ("I looked left.", "english")])
             self.assertEqual(frames, 4)
             self.assertEqual(self.rpcs, [{"name": HEAD, "arguments": {"yaw": -20, "pitch": 10, "speed": 150}}])
@@ -380,10 +381,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await self.say(device, "Will it rain?")
             events, _ = await self.reply(device)
             self.assertIn(tools.SEARCH_INSTRUCTIONS, self.requests[0]["messages"][0]["content"])
-            # The face turns doubtful as the lookup starts, while the words said before it play...
-            self.assertEqual(sorted(events[2:4]), [("llm", "doubtful"), ("tts", "sentence_start")])
-            # ...and the answer's first words clear it.
-            self.assertEqual(events[4:], [("llm", "neutral"), ("tts", "sentence_start"), ("tts", "stop")])
+            # The face turns doubtful during the lookup, then clears as the answer plays.
+            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "neutral"), ("tts", "stop")])
             self.assertEqual(self.speech.spoken[-1], ("Rain today, says Example.", "english"))
 
             # A face the model picks after the lookup stays up.
@@ -392,8 +391,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                             sse({"content": "Rain all week."})]
             await self.say(device, "And tomorrow?")
             events, _ = await self.reply(device)
-            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "sad"), ("tts", "sentence_start"),
-                                          ("tts", "stop")])
+            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "sad"), ("tts", "stop")])
 
             # So does one picked alongside the lookup, though the lookup finishes after it.
             self.replies = [sse({"role": "assistant"}, lookup, call("show_emotion", {"emotion": "happy"}, index=1),
@@ -401,8 +399,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                             sse({"content": "Sunny on Sunday."})]
             await self.say(device, "And the weekend?")
             events, _ = await self.reply(device)
-            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "happy"), ("tts", "sentence_start"),
-                                          ("tts", "stop")])
+            self.assertEqual(events[2:], [("llm", "doubtful"), ("llm", "happy"), ("tts", "stop")])
             await device.close()
 
     async def test_prompt_edits_apply_from_the_next_conversation(self):
@@ -468,13 +465,28 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await self.say(device, "Tell me a long story.")
             self.assertEqual((await device.receive_json())["type"], "stt")
             self.assertEqual((await device.receive_json())["state"], "start")
-            self.assertEqual((await device.receive_json())["state"], "sentence_start")
             await device.receive_bytes()
             await device.send_json({"type": "abort"})
             _, frames = await self.reply(device)
             self.assertLess(frames, 23)
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(device.receive(), 0.4)
+            await device.close()
+
+    async def test_speech_bubble_shows_each_sentence_before_its_audio(self):
+        settings.speech.show_speech_bubble = True
+        async with asyncio.timeout(10):
+            device, _ = await self.connect([])
+            self.replies = [sse({"content": "Hello! Goodbye."})]
+            await self.say(device, "Say hello and goodbye.")
+            self.assertEqual((await device.receive_json())["type"], "stt")
+            self.assertEqual((await device.receive_json())["state"], "start")
+            for sentence in ("Hello!", "Goodbye."):
+                caption = await device.receive_json()
+                self.assertEqual((caption["type"], caption["state"], caption["text"]), ("tts", "sentence_start", sentence))
+                for _ in range(2):
+                    self.assertTrue(await device.receive_bytes())
+            self.assertEqual((await device.receive_json())["state"], "stop")
             await device.close()
 
     async def test_lip_sync_cues_travel_in_each_audio_frame(self):

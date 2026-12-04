@@ -109,6 +109,12 @@
           "title": "Speech synthesis (TTS)",
           "type": "string"
         },
+        "show_speech_bubble": {
+          "default": false,
+          "description": "Display sentences on the screen as Stackchan speaks.",
+          "title": "Show speech bubble",
+          "type": "boolean"
+        },
         "voices": {
           "$ref": "#/$defs/Voices",
           "description": "The Kokoro voice for each language Qwen3-ASR hears.",

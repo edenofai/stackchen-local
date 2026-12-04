@@ -84,6 +84,8 @@ class Speech(Section):
                      description="Qwen3-ASR for MLX. 1.7B hears more accurately than 0.6B but takes longer. A new "
                                  "model downloads into models/ when the bridge starts.")
     tts: str = Field(title="Speech synthesis (TTS)", description="Kokoro for MLX.", examples=TTS_MODELS)
+    show_speech_bubble: bool = Field(False, strict=True, title="Show speech bubble",
+                                     description="Display sentences on the screen as Stackchan speaks.")
     voices: Voices = Field(title="Voice by language",
                            description="The Kokoro voice for each language Qwen3-ASR hears.")
 
@@ -187,6 +189,10 @@ class SettingsFile:
         text = self.file.read_text(encoding="utf-8")
         data = json.loads(text)
         data.pop("$schema", None)
+        try:
+            data = validate(data).model_dump(mode="json")  # include defaults when editing an older file
+        except Invalid:
+            pass  # keep invalid values visible so they can be corrected in the console
         return data, etag(text)
 
     def save(self, data, if_match):

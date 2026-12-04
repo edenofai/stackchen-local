@@ -15,6 +15,7 @@
   "speech": {
     "asr": "mlx-community/Qwen3-ASR-0.6B-8bit",
     "tts": "mlx-community/Kokoro-82M-bf16",
+    "show_speech_bubble": false,
     "voices": {
       "english": "af_bella",
       "mandarin": "zf_xiaobei",

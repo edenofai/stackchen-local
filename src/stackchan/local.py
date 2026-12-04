@@ -175,7 +175,8 @@ class Conversation:
                         logging.info("First audio %.2fs after speech ended", time.perf_counter() - heard_at)
                     spoken.append(sentence)
                     await self.toolbox.speaking()
-                    await self.device.send("tts", state="sentence_start", text=sentence)
+                    if settings.speech.show_speech_bubble:
+                        await self.device.send("tts", state="sentence_start", text=sentence)
                     await self.device.play(pcm, cues=cues)
                 await writer
             finally:  # wait for LangGraph to save what finished, so an abort can close the rest
