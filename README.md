@@ -77,17 +77,21 @@ Head movement and camera access depend on the tools the firmware exposes. StackC
 
 In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
 
-### How head gestures work
+### Saga firmware for StackChan 1.6.2
+
+Apply the Saga patch with `git apply` from the root of a fresh M5Stack StackChan 1.6.2 checkout (`0808a47`). Then run `python3 firmware/fetch_repos.py`, build the firmware, and flash it to the robot. [Saga patch](patches/stackchan-v1.6.2-saga.patch)
 
 Local and Realtime offer the same two gesture tools. Both take no arguments and use the robot’s measured starting angle, adjusted to stay within its head limits.
 
-With the 1.6.2 motion patch, StackChan eases into and out of each stroke over 400 ms, updating the servo every 20 ms. It checks the head position before reversing, so the next stroke can start without a Wi-Fi round trip. Commit `3f98e27` is the revision tested on hardware with three nods and three shakes. To install a firmware change, build and flash the patched firmware image to the robot. [Firmware patch](patches/stackchan-v1.6.2-smooth-motion.patch)
+StackChan eases into and out of each stroke over 400 ms, updating the servo every 20 ms. It checks the head position before reversing, so the next stroke can start without a Wi-Fi round trip. Commit `3f98e27` is the revision tested on hardware with three nods and three shakes.
 
 The bridge prefers each robot’s native gesture tool when available. It can also perform the gesture on older firmware that exposes both `set_head_angles` and `get_head_angles`. In that case the Mac sends each target and waits for a position reading before reversing, so Wi-Fi latency affects the rhythm. [Bridge gesture code](src/stackchan/tools.py)
 
-For still photos, apply the motion patch and then the camera patch to a fresh 1.6.2 checkout before running `firmware/fetch_repos.py` and building the firmware. Once yaw and pitch report rest, the camera holds new head movements for 200 ms, checks both axes again, and captures a fresh frame before releasing the hold. If the head stays busy for six seconds, the photo request fails. [Still-photo patch](patches/stackchan-v1.6.2-still-photo.patch)
+For still photos, once yaw and pitch report rest, the camera holds new head movements for 200 ms, checks both axes again, and captures a fresh frame before releasing the hold. If the head stays busy for six seconds, the photo request fails.
 
 The uploader reads directly from the JPEG buffer and writes at most 4 KiB at a time. The patch also places static network buffers in external RAM to leave internal RAM available for the upload. If you reuse an existing firmware `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` there before rebuilding.
+
+When **AI.AGENT** starts, it contacts the configured OTA URL for connection settings, server time, and activation. After a successful response it confirms the running firmware and skips any firmware update offered at startup, including one marked `"force": 1`. To install an offered firmware update, open **SETUP → Firmware → Check for Updates**.
 
 ## Chapter 5. Tune StackChan
 
