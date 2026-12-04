@@ -258,7 +258,13 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 state = "done" if args.get("action") == "status" else "running"
                 return {"content": [{"type": "text", "text": json.dumps({"state": state})}]}
             await self.reply(device, robot)
+            # The reply needn't wait for the nod. The bridge checks on it until it ends, answered here if still due.
+            while len(self.rpcs) < 2:
+                rpc = (await device.receive_json())["payload"]
+                self.rpcs.append(rpc["params"])
+                await device.send_json({"type": "mcp", "payload": {"id": rpc["id"], "result": await robot(rpc)}})
             self.assertEqual([rpc["name"] for rpc in self.rpcs], [name, name])
+            self.assertEqual(self.rpcs[1]["arguments"]["action"], "status")
             await device.close()
 
     async def test_interrupted_tool_call_is_closed_in_memory(self):

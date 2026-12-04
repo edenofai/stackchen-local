@@ -62,6 +62,7 @@ class Toolbox:
         self.photo_taken = False
         self.head = asyncio.Lock()  # movements and photos take turns, in the order the model asked for them
         self.head_still_at = 0.0  # event loop time when the last head turn has settled, for the next to wait for
+        self.gestures = set()  # tasks holding the head until a started gesture ends
         self.looked_up = False  # a lookup has returned, and its doubtful face waits for the answer to start
         self.faces = 0  # faces the model has picked, so a lookup can tell if one was picked while it ran
 
@@ -106,48 +107,79 @@ class Toolbox:
                                native_tools=self.device.tools)
 
     async def _move(self, name, **angles):
-        """Look or gesture once the movements asked for before it have finished and settled."""
-        async with self.head:
+        """Look or start a gesture once the movements asked for before it have finished and settled."""
+        await self.head.acquire()
+        watching = False  # a started gesture keeps the head until it ends
+        try:
             # The firmware would retarget a look that is still moving, or stop it short to start a gesture.
             settling = self.head_still_at - asyncio.get_running_loop().time()
             if settling > 0:
                 await asyncio.sleep(settling)
             if name != "look":
-                return await self._gesture(NATIVE_GESTURES[name])
+                result, watching = await self._gesture(NATIVE_GESTURES[name])
+                return result
             try:
                 return await self.device.rpc("tools/call", {"name": HEAD, "arguments": {
                     **angles, "speed": self.HEAD_SPEED}})
             finally:  # a timed-out or interrupted command may also have started moving the head
                 self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
+        finally:
+            if not watching:
+                self.head.release()
 
     async def _gesture(self, tool):
+        """Start a gesture; return (result, watching). The reply goes on once the robot confirms the start, so
+        StackChan talks while its head moves, and a task keeps the head until the gesture ends."""
         # A caller-owned ID lets us stop this gesture, on a timeout or cancellation, even if its start
         # acknowledgement was lost.
         request_id = secrets.randbelow(2**31 - 1) + 1
-        terminal = False
+        deadline = asyncio.get_running_loop().time() + self.GESTURE_TIMEOUT
         state = None
         try:
-            async with asyncio.timeout(self.GESTURE_TIMEOUT):
+            async with asyncio.timeout_at(deadline):
                 state = (await self.device.read(tool, id=request_id))["state"]
+        finally:
+            if state != "running":
+                await self._end_gesture(tool, request_id, state)
+        if state != "running":
+            return {"success": True} if state == "done" else {"error": f"Device gesture reported {state}"}, False
+        watcher = asyncio.create_task(self._watch_gesture(tool, request_id, deadline))
+        self.gestures.add(watcher)  # asyncio keeps only a weak reference to a task
+        watcher.add_done_callback(self.gestures.discard)
+        return {"success": True}, True
+
+    async def _watch_gesture(self, tool, request_id, deadline):
+        """Hold the head until a started gesture ends, so the next movement waits for it."""
+        state = "running"
+        try:
+            async with asyncio.timeout_at(deadline):
                 while state == "running":
                     await asyncio.sleep(self.GESTURE_POLL)
                     state = (await self.device.read(tool, id=request_id, action="status"))["state"]
-                terminal = True
-                return {"success": True} if state == "done" else {"error": f"Device gesture reported {state}"}
+            if state != "done":
+                logging.warning("%s ended early: %s", tool, state)
+        except Exception as exc:  # nothing awaits this task, so say here what ended it
+            logging.warning("Stopping %s: %r", tool, exc)
         finally:
-            settle = self.GESTURE_SETTLE if state == "done" else self.HEAD_SETTLE
-            self.head_still_at = asyncio.get_running_loop().time() + settle
-            if not terminal:
-                try:
-                    await self.device.rpc("tools/call", {"name": tool, "arguments": {"id": request_id, "action": "cancel"}},
-                                          wait_for_reply=False)
-                except (OSError, RuntimeError) as exc:
-                    logging.debug("Could not deliver gesture cancellation: %r", exc)
+            await self._end_gesture(tool, request_id, state)
+            self.head.release()
+
+    async def _end_gesture(self, tool, request_id, state):
+        """Let the head settle after a gesture, first stopping it on the robot if it may still be running."""
+        settle = self.GESTURE_SETTLE if state == "done" else self.HEAD_SETTLE
+        self.head_still_at = asyncio.get_running_loop().time() + settle
+        if state in (None, "running"):
+            try:
+                await self.device.rpc("tools/call", {"name": tool, "arguments": {"id": request_id, "action": "cancel"}},
+                                      wait_for_reply=False)
+            except (OSError, RuntimeError) as exc:
+                logging.debug("Could not deliver gesture cancellation: %r", exc)
 
     async def call(self, name, arguments):
         """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model.
 
-        To stop a call, cancel its task: a cancelled gesture is stopped on the robot."""
+        To stop a call, cancel its task. A gesture's call returns once the robot starts it, and the gesture runs
+        to its end; one cancelled before the robot confirms it is stopped there."""
         try:
             args = json.loads(arguments or "{}")
             if name == "show_emotion" and args.get("emotion") in self.FACES:
