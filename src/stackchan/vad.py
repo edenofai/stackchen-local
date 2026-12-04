@@ -11,7 +11,7 @@ FRAME_BYTES = RATE * FRAME_MS // 1000 * 2
 
 
 class Endpointer:
-    def __init__(self, aggressiveness=2, start_ms=180, end_ms=540, preroll_ms=300, max_s=30):
+    def __init__(self, aggressiveness=2, start_ms=180, end_ms=850, preroll_ms=300, max_s=30):
         self.vad = webrtcvad.Vad(aggressiveness)
         self.start_frames = start_ms // FRAME_MS
         self.end_frames = end_ms // FRAME_MS

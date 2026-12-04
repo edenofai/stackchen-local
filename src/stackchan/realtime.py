@@ -18,14 +18,14 @@ from .tools import Toolbox
 REALTIME = settings.realtime
 MODEL = REALTIME.model
 URL = "wss://api.openai.com/v1/realtime"
-SILENCE_MS = 550  # silence that ends the user's turn, measured by OpenAI's server VAD
+SILENCE_MS = 850  # silence that ends the user's turn, measured by OpenAI's server VAD
 
 
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * 700 // 1000))  # 0.7 s of silence, so server VAD closes a cut-off turn
+PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * (SILENCE_MS + 150) // 1000))  # silence past SILENCE_MS for cut-off turns
 
 
 class Realtime:
