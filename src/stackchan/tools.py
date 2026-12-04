@@ -105,25 +105,24 @@ class Toolbox:
         return self.tool_specs(self.search is not None, HEAD in self.device.tools, CAMERA in self.device.tools,
                                native_tools=self.device.tools)
 
-    async def _move(self, name, interrupted, **angles):
+    async def _move(self, name, **angles):
         """Look or gesture once the movements asked for before it have finished and settled."""
         async with self.head:
             # The firmware would retarget a look that is still moving, or stop it short to start a gesture.
             settling = self.head_still_at - asyncio.get_running_loop().time()
-            if settling > 0 and not (interrupted and interrupted()):
+            if settling > 0:
                 await asyncio.sleep(settling)
-            if interrupted and interrupted():
-                return {"error": "Movement interrupted"}
             if name != "look":
-                return await self._gesture(NATIVE_GESTURES[name], interrupted)
+                return await self._gesture(NATIVE_GESTURES[name])
             try:
                 return await self.device.rpc("tools/call", {"name": HEAD, "arguments": {
                     **angles, "speed": self.HEAD_SPEED}})
             finally:  # a timed-out or interrupted command may also have started moving the head
                 self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
 
-    async def _gesture(self, tool, interrupted):
-        # A caller-owned ID lets us stop this gesture even if its start acknowledgement was lost.
+    async def _gesture(self, tool):
+        # A caller-owned ID lets us stop this gesture, on a timeout or cancellation, even if its start
+        # acknowledgement was lost.
         request_id = secrets.randbelow(2**31 - 1) + 1
         terminal = False
         state = None
@@ -131,11 +130,7 @@ class Toolbox:
             async with asyncio.timeout(self.GESTURE_TIMEOUT):
                 state = (await self.device.read(tool, id=request_id))["state"]
                 while state == "running":
-                    if interrupted and interrupted():
-                        return {"error": "Gesture interrupted"}
                     await asyncio.sleep(self.GESTURE_POLL)
-                    if interrupted and interrupted():
-                        return {"error": "Gesture interrupted"}
                     state = (await self.device.read(tool, id=request_id, action="status"))["state"]
                 terminal = True
                 return {"success": True} if state == "done" else {"error": f"Device gesture reported {state}"}
@@ -149,8 +144,10 @@ class Toolbox:
                 except (OSError, RuntimeError) as exc:
                     logging.debug("Could not deliver gesture cancellation: %r", exc)
 
-    async def call(self, name, arguments, *, interrupted=None):
-        """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model."""
+    async def call(self, name, arguments):
+        """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model.
+
+        To stop a call, cancel its task: a cancelled gesture is stopped on the robot."""
         try:
             args = json.loads(arguments or "{}")
             if name == "show_emotion" and args.get("emotion") in self.FACES:
@@ -177,16 +174,14 @@ class Toolbox:
                 yaw, pitch = args["yaw"], args["pitch"]
                 if (type(yaw) is int and self.YAW[0] <= yaw <= self.YAW[1]
                         and type(pitch) is int and self.PITCH[0] <= pitch <= self.PITCH[1]):
-                    return await self._move(name, interrupted, yaw=yaw, pitch=pitch), None
+                    return await self._move(name, yaw=yaw, pitch=pitch), None
             if name in NATIVE_GESTURES and args == {} and NATIVE_GESTURES[name] in self.device.tools:
-                return await self._move(name, interrupted), None
+                return await self._move(name), None
             if name == "take_photo" and CAMERA in self.device.tools:
                 if self.photo_taken:
                     return {"error": "A capture was already requested for this turn. Use the previous result."}, None
                 self.photo_taken = True
                 async with self.head:  # after the movements asked for before it; the firmware waits for them to stop
-                    if interrupted and interrupted():
-                        return {"error": "Camera request interrupted"}, None
                     jpeg = await self.device.camera.take_photo(self.device.rpc)
                 image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
                 return {"success": True, "message": "Answer the user's visual question from the attached photo."}, image

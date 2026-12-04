@@ -66,6 +66,7 @@ class Conversation:
         self.audio = asyncio.Queue()
         self.item_id = None  # the audio item playing
         self.item_start = 0  # samples of this speech sent before that item
+        self.calls = []  # the tasks running a response's tool calls, for an abort to cancel
 
     async def configure(self):
         pcm = {"type": "audio/pcm", "rate": RATE}
@@ -90,6 +91,8 @@ class Conversation:
         if not self.response_id or self.cancelled_id == self.response_id:
             return
         self.cancelled_id = self.response_id  # the player skips its audio
+        for task in self.calls:  # its tool calls still running, so the reader isn't left waiting for a lookup
+            task.cancel()
         await self.api.send_json({"type": "response.cancel", "response_id": self.response_id})
         if self.item_id:
             heard = max(0, self.device.played_samples() - self.item_start)
@@ -126,15 +129,14 @@ class Conversation:
     async def call_tools(self, response_id, calls):
         """Run a response's calls together, send their results in order, then ask for the reply to them.
 
-        Return whether the reply was asked for. Movements and the photo take turns, in order, in the Toolbox."""
-        def interrupted():
-            return response_id == self.cancelled_id
-
-        results = await asyncio.gather(*(self.toolbox.call(call["name"], call["arguments"], interrupted=interrupted)
-                                         for call in calls))
-        for call, (result, image) in zip(calls, results):
-            if image and interrupted():  # the user aborted while the photo was being taken
-                result = {"error": "Camera request interrupted"}
+        Return whether the reply was asked for. Movements and the photo take turns, in order, in the Toolbox,
+        and an abort cancels the calls still running."""
+        self.calls = [asyncio.create_task(self.toolbox.call(call["name"], call["arguments"])) for call in calls]
+        await asyncio.gather(*self.calls, return_exceptions=True)  # each task's outcome is read below
+        for call, task in zip(calls, self.calls):
+            result, image = ({"error": "Interrupted by the user"}, None) if task.cancelled() else task.result()
+            if image and response_id == self.cancelled_id:  # the user aborted once the photo was taken
+                result = {"error": "Interrupted by the user"}
             elif image:
                 await self.api.send_json({"type": "conversation.item.create", "item": {
                     "type": "message", "role": "user", "content": [{"type": "input_image", "image_url": image}]}})
@@ -142,7 +144,7 @@ class Conversation:
             await self.api.send_json({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call["call_id"],
                 "output": json.dumps(result, ensure_ascii=False)}})
-        if interrupted():
+        if response_id == self.cancelled_id:
             return False
         await self.api.send_json({"type": "response.create"})
         return True

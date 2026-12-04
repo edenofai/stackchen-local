@@ -74,20 +74,15 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         self.device.rpc.assert_awaited_once_with("tools/call", {
             "name": tool, "arguments": {**self.device.read.await_args.kwargs, "action": "cancel"}}, wait_for_reply=False)
 
-    async def test_native_interruption_and_timeout_cancel_only_the_started_gesture(self):
+    async def test_native_timeout_cancels_the_started_gesture(self):
         tool = NATIVE_GESTURES["nod"]
         self.device.read.return_value = {"state": "running"}
-        self.toolbox.HEAD_SETTLE = 0
         self.toolbox.GESTURE_TIMEOUT = 0.02
-        for interrupt in (True, False):
-            with self.subTest(interrupt=interrupt):
-                self.device.read.reset_mock()
-                self.device.rpc.reset_mock()
-                result, _ = await self.toolbox.call("nod", "{}", interrupted=lambda: interrupt and self.device.read.await_count > 0)
-                self.assertIn("error", result)
-                self.device.rpc.assert_awaited_once_with("tools/call", {
-                    "name": tool, "arguments": {**self.device.read.await_args_list[0].kwargs, "action": "cancel"}},
-                    wait_for_reply=False)
+        result, _ = await self.toolbox.call("nod", "{}")
+        self.assertIn("error", result)
+        self.device.rpc.assert_awaited_once_with("tools/call", {
+            "name": tool, "arguments": {**self.device.read.await_args_list[0].kwargs, "action": "cancel"}},
+            wait_for_reply=False)
 
     async def test_gesture_waits_for_look_but_photo_does_not(self):
         # The firmware takes a photo once the head stops, but would cut a look short to start a gesture.
@@ -123,21 +118,25 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         async def gesture(tool, **arguments):
             moving.set()
             return {"state": "running"}
+        async def lookup(query):
+            await asyncio.Future()  # a slow answer, which must not hold up the reader
         self.device.read.side_effect = gesture
-        self.device.stop = AsyncMock()
+        self.device.send = self.device.stop = AsyncMock()
+        self.toolbox.search = lookup
         api = SimpleNamespace(send_json=AsyncMock())
         conversation = Conversation(self.device, api, self.toolbox)
         conversation.response_id = "reply"
         calls = [{"call_id": "one", "name": "shake_head", "arguments": "{}"},
-                 {"call_id": "two", "name": "look", "arguments": '{"yaw":-20,"pitch":5}'}]
+                 {"call_id": "two", "name": "look", "arguments": '{"yaw":-20,"pitch":5}'},
+                 {"call_id": "three", "name": "search_web", "arguments": '{"query":"weather in Paris"}'}]
         async with asyncio.timeout(0.5):  # the queued look gives up without waiting for the shake to settle
             task = asyncio.create_task(conversation.call_tools("reply", calls))
             await moving.wait()
             await conversation.interrupt()
             self.assertFalse(await task)
         items = [c.args[0]["item"] for c in api.send_json.await_args_list if "item" in c.args[0]]
-        self.assertEqual([json.loads(item["output"]) for item in items],
-                         [{"error": "Gesture interrupted"}, {"error": "Movement interrupted"}])
+        self.assertEqual([(item["call_id"], json.loads(item["output"])) for item in items],
+                         [(call["call_id"], {"error": "Interrupted by the user"}) for call in calls])
         self.device.rpc.assert_awaited_once()  # the gesture's cancel; the look never started
 
     async def test_movements_and_photo_take_turns_in_order(self):
