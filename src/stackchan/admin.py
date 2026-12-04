@@ -12,7 +12,7 @@ from . import lmstudio
 from .prompts import REGISTRY
 from .settings import Conflict, Invalid, SettingsFile, schema, settings
 from .status import Log, row
-from .tools import Toolbox, system_prompt
+from .tools import NATIVE_GESTURES, Toolbox, system_prompt
 
 
 WEB = Path(__file__).with_name("web")
@@ -100,7 +100,7 @@ class Admin:
         return saved(lambda if_match: self.prompts.save(name, body["text"], if_match), request)
 
     async def preview(self, request):
-        """The system prompt and tools a backend sends, from the saved prompts. Head and camera are assumed."""
+        """The system prompt and tools a backend sends, from the saved prompts, for a robot with the Saga patch."""
         backend = request.query.get("backend", "local")
         if backend not in ("local", "realtime"):
             return problem(400, "backend must be local or realtime")
@@ -110,7 +110,7 @@ class Admin:
         return web.json_response({
             "backend": backend, "search": search, "search_available": has_search,
             "system": system_prompt(self.prompts, search, spoken=backend == "local"),
-            "tools": Toolbox.tool_specs(search, head=True, camera=True, read_head=True),
+            "tools": Toolbox.tool_specs(search, head=True, camera=True, native_tools=NATIVE_GESTURES.values()),
         })
 
     async def read_settings(self, request):

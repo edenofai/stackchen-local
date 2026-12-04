@@ -10,7 +10,6 @@ from .camera import CAMERA
 
 
 HEAD = "self.robot.set_head_angles"
-READ_HEAD = "self.robot.get_head_angles"
 NATIVE_GESTURES = {"nod": "self.robot.nod", "shake_head": "self.robot.shake_head"}
 MAX_QUERY = 400  # Tavily's query limit, and ample for a spoken question
 
@@ -53,8 +52,7 @@ class Toolbox:
     # set_head_angles returns as soon as the servos start. At this speed the firmware's critically damped
     # spring brings even a 90° turn within about 2° of its target in HEAD_SETTLE seconds.
     HEAD_SPEED, HEAD_SETTLE = 150, 1.2
-    GESTURE_ANGLE, GESTURE_SPEED = 8, 1000  # pitch excursion or yaw to each side, at the firmware's maximum speed
-    GESTURE_POLL, GESTURE_TIMEOUT = 0.1, 6.0  # seconds between position reads and maximum time per stroke
+    GESTURE_POLL, GESTURE_TIMEOUT = 0.1, 6.0  # seconds between status reads and maximum time per gesture
     GESTURE_SETTLE = 0.2  # "done" can arrive with the servo still easing its last 2° into place
 
     def __init__(self, device, prompts, search=None):
@@ -62,7 +60,8 @@ class Toolbox:
         self.prompts = prompts
         self.search = search
         self.photo_taken = False
-        self.head_still_at = 0.0  # event loop time when the last head turn has settled
+        self.head = asyncio.Lock()  # movements and photos take turns, in the order the model asked for them
+        self.head_still_at = 0.0  # event loop time when the last head turn has settled, for the next to wait for
         self.looked_up = False  # a lookup has returned, and its doubtful face waits for the answer to start
         self.faces = 0  # faces the model has picked, so a lookup can tell if one was picked while it ran
 
@@ -76,8 +75,8 @@ class Toolbox:
         return system_prompt(self.prompts, self.search is not None, spoken)
 
     @classmethod
-    def tool_specs(cls, search, head, camera, *, read_head=False, native_tools=()):
-        """The tools a session offers: search when a backend has it, head and camera when the robot does."""
+    def tool_specs(cls, search, head, camera, *, native_tools=()):
+        """The tools a session offers: search when a backend has it, head, gestures and camera when the robot does."""
         face = {"emotion": {"type": "string", "enum": cls.FACES}}
         tools = [spec("show_emotion", "Change the expression on your screen.", face),
                  spec("end_conversation", "Stop listening after your goodbye, when the user says goodbye or "
@@ -92,7 +91,7 @@ class Toolbox:
             }))
         for name, description in (("nod", "Nod your head three times for yes or agree."),
                                   ("shake_head", "Shake your head side to side three times for no or disagree.")):
-            if (head and read_head) or NATIVE_GESTURES[name] in native_tools:
+            if NATIVE_GESTURES[name] in native_tools:
                 tools.append(spec(name, description, {}))
         if camera:
             tools.append(spec("take_photo", "Capture one new photo when the user asks to see, identify, read, "
@@ -101,21 +100,26 @@ class Toolbox:
 
     def specs(self):
         return self.tool_specs(self.search is not None, HEAD in self.device.tools, CAMERA in self.device.tools,
-                               read_head=READ_HEAD in self.device.tools, native_tools=self.device.tools)
+                               native_tools=self.device.tools)
 
-    async def _move_head(self, speed, **angles):
-        try:
-            return await self.device.rpc("tools/call", {"name": HEAD, "arguments": {**angles, "speed": speed}})
-        finally:  # A timed-out or interrupted command may also have started moving the head.
-            self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
+    async def _move(self, name, interrupted, **angles):
+        """Look or gesture once the movements asked for before it have finished and settled."""
+        async with self.head:
+            # The firmware would retarget a look that is still moving, or stop it short to start a gesture.
+            settling = self.head_still_at - asyncio.get_running_loop().time()
+            if settling > 0 and not (interrupted and interrupted()):
+                await asyncio.sleep(settling)
+            if interrupted and interrupted():
+                return {"error": "Movement interrupted"}
+            if name != "look":
+                return await self._gesture(NATIVE_GESTURES[name], interrupted)
+            try:
+                return await self.device.rpc("tools/call", {"name": HEAD, "arguments": {
+                    **angles, "speed": self.HEAD_SPEED}})
+            finally:  # a timed-out or interrupted command may also have started moving the head
+                self.head_still_at = asyncio.get_running_loop().time() + self.HEAD_SETTLE
 
-    async def _head_angle(self, axis):
-        angle = (await self.device.read(READ_HEAD))[axis]
-        if type(angle) is not int:
-            raise ValueError(f"Device reported an invalid head {axis}.")
-        return angle
-
-    async def _native_gesture(self, tool, interrupted):
+    async def _gesture(self, tool, interrupted):
         # A caller-owned ID lets us stop this gesture even if its start acknowledgement was lost.
         request_id = secrets.randbelow(2**31 - 1) + 1
         terminal = False
@@ -141,44 +145,6 @@ class Toolbox:
                                           wait_for_reply=False)
                 except (OSError, RuntimeError) as exc:
                     logging.debug("Could not deliver gesture cancellation: %r", exc)
-
-    async def _gesture(self, name, interrupted):
-        # A preceding look may still be moving. Read the starting pose after it settles.
-        await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())
-        if interrupted and interrupted():
-            return {"error": "Gesture interrupted"}
-        if NATIVE_GESTURES[name] in self.device.tools:
-            return await self._native_gesture(NATIVE_GESTURES[name], interrupted)
-        axis, (low, high) = ("pitch", self.PITCH) if name == "nod" else ("yaw", self.YAW)
-        start = max(low, min(high, await self._head_angle(axis)))  # Stock home pitch can be below our 5° minimum.
-        span = self.GESTURE_ANGLE
-        if name == "nod":
-            dip = start - span if start - span >= low else start + span
-            targets = (dip, start) * 3
-        else:
-            targets = (max(low, start - span), min(high, start + span)) * 3 + (start,)
-
-        previous = start
-        for target in targets:
-            if target == previous:
-                continue
-            if interrupted and interrupted():
-                return {"error": "Gesture interrupted"}
-            result = await self._move_head(self.GESTURE_SPEED, **{axis: target})
-            if result.get("isError"):
-                return {"error": "Device rejected the head movement"}
-            try:
-                async with asyncio.timeout(self.GESTURE_TIMEOUT):
-                    while True:
-                        await asyncio.sleep(self.GESTURE_POLL)
-                        if interrupted and interrupted():
-                            return {"error": "Gesture interrupted"}
-                        if abs(await self._head_angle(axis) - target) <= 2:
-                            break
-            except TimeoutError:
-                return {"error": f"Could not confirm the head reached {axis} {target}°"}
-            previous = target
-        return {"success": True}
 
     async def call(self, name, arguments, *, interrupted=None):
         """Return (result dict, JPEG data URL or None). The photo is for the backend to show the model."""
@@ -208,17 +174,17 @@ class Toolbox:
                 yaw, pitch = args["yaw"], args["pitch"]
                 if (type(yaw) is int and self.YAW[0] <= yaw <= self.YAW[1]
                         and type(pitch) is int and self.PITCH[0] <= pitch <= self.PITCH[1]):
-                    result = await self._move_head(self.HEAD_SPEED, yaw=yaw, pitch=pitch)
-                    return result, None
-            if (name in NATIVE_GESTURES and args == {}
-                    and (NATIVE_GESTURES[name] in self.device.tools or {HEAD, READ_HEAD} <= self.device.tools)):
-                return await self._gesture(name, interrupted), None
+                    return await self._move(name, interrupted, yaw=yaw, pitch=pitch), None
+            if name in NATIVE_GESTURES and args == {} and NATIVE_GESTURES[name] in self.device.tools:
+                return await self._move(name, interrupted), None
             if name == "take_photo" and CAMERA in self.device.tools:
                 if self.photo_taken:
                     return {"error": "A capture was already requested for this turn. Use the previous result."}, None
                 self.photo_taken = True
-                await asyncio.sleep(self.head_still_at - asyncio.get_running_loop().time())
-                jpeg = await self.device.camera.take_photo(self.device.rpc)
+                async with self.head:  # after the movements asked for before it; the firmware waits for them to stop
+                    if interrupted and interrupted():
+                        return {"error": "Camera request interrupted"}, None
+                    jpeg = await self.device.camera.take_photo(self.device.rpc)
                 image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
                 return {"success": True, "message": "Answer the user's visual question from the attached photo."}, image
             return {"error": "Unavailable action or out-of-range arguments"}, None

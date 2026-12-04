@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import itertools
 import json
 import os
 import struct
@@ -20,7 +21,7 @@ from stackchan.local import Local
 from stackchan.sentences import Sentences
 from stackchan.server import make_app
 from stackchan.speech import kokoro_voice
-from stackchan.tools import HEAD, READ_HEAD
+from stackchan.tools import HEAD, NATIVE_GESTURES
 from stackchan.vad import Endpointer, FRAME_BYTES as VAD_FRAME
 from support import make_prompts
 
@@ -198,15 +199,21 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await restarted.wake("robot-1"), "robot-1#1")
 
     async def test_nod_then_shake_in_one_reply(self):
-        angles = {"yaw": -30, "pitch": 20}
-        async def robot(rpc):
-            if rpc["params"]["name"] == READ_HEAD:
-                return {"content": [{"type": "text", "text": json.dumps(angles)}]}
-            angles.update(rpc["params"]["arguments"])
-            return {"content": [{"type": "text", "text": "true"}]}
+        running = set()
+        async def robot(rpc):  # like the firmware, which refuses a gesture while another runs
+            tool, arguments = rpc["params"]["name"], rpc["params"]["arguments"]
+            if arguments.get("action") == "status":
+                running.discard(tool)
+                state = "done"
+            elif running:
+                state = "busy"
+            else:
+                running.add(tool)
+                state = "running"
+            return {"content": [{"type": "text", "text": json.dumps({"state": state})}]}
 
         async with asyncio.timeout(10):
-            device, _ = await self.connect([HEAD, READ_HEAD])
+            device, _ = await self.connect(list(NATIVE_GESTURES.values()))
             self.replies = [sse(call("nod", {}), call("shake_head", {}, index=1), finish="tool_calls"),
                             sse({"content": "Done."})]
             await self.say(device, "Nod, then shake your head.")
@@ -215,12 +222,12 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             names = [tool["function"]["name"] for tool in self.requests[0]["tools"]]
             self.assertIn("nod", names)
             self.assertIn("shake_head", names)
-            # One message's calls run together, so the two gestures' requests interleave.
-            self.assertEqual(sorted(rpc["name"] for rpc in self.rpcs),
-                             sorted([READ_HEAD] + [HEAD, READ_HEAD] * 6 + [READ_HEAD] + [HEAD, READ_HEAD] * 7))
+            # Movements take turns in the order asked, so the shake starts only once the nod is done.
+            self.assertEqual([name for name, _ in itertools.groupby(rpc["name"] for rpc in self.rpcs)],
+                             [NATIVE_GESTURES["nod"], NATIVE_GESTURES["shake_head"]])
             results = [m for m in self.requests[1]["messages"] if m["role"] == "tool"]
-            self.assertEqual([(m["tool_call_id"], json.loads(m["content"])["success"]) for m in results],
-                             [("call-nod", True), ("call-shake_head", True)])
+            self.assertEqual([(m["tool_call_id"], json.loads(m["content"])) for m in results],
+                             [("call-nod", {"success": True}), ("call-shake_head", {"success": True})])
             await device.close()
 
     async def test_native_gesture_abort_before_start_acknowledgement(self):
@@ -282,12 +289,11 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             await self.say(device, "Look right. What do you see?")
             self.assertEqual((await device.receive_json())["type"], "stt")
             self.assertEqual((await device.receive_json())["state"], "start")
-            with mock.patch.object(tools.Toolbox, "HEAD_SETTLE", 0):
-                look = (await device.receive_json())["payload"]
-                await device.send_json({"type": "mcp", "payload": {"id": look["id"], "result": {"moved": True}}})
-                self.assertEqual((await device.receive_json())["payload"]["params"]["name"], CAMERA)  # never answered
-                await device.send_json({"type": "abort"})
-                self.assertEqual((await device.receive_json())["state"], "stop")
+            look = (await device.receive_json())["payload"]
+            await device.send_json({"type": "mcp", "payload": {"id": look["id"], "result": {"moved": True}}})
+            self.assertEqual((await device.receive_json())["payload"]["params"]["name"], CAMERA)  # never answered
+            await device.send_json({"type": "abort"})
+            self.assertEqual((await device.receive_json())["state"], "stop")
 
             self.replies = [sse({"content": "Okay."})]
             await self.say(device, "Never mind.")
@@ -320,8 +326,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                             sse({"content": "A tiny test photo."})]
             await self.say(device, "Look left. What am I holding?")
             await self.reply(device, robot)
-            # Tool calls from one message run together; the Saga firmware holds the photo until the head stops.
-            self.assertEqual(sorted(rpc["name"] for rpc in self.rpcs), sorted([HEAD, CAMERA]))
+            # The photo waits its turn behind the look, and the firmware holds it until the head stops.
+            self.assertEqual([rpc["name"] for rpc in self.rpcs], [HEAD, CAMERA])
             messages = self.requests[1]["messages"]
             self.assertEqual(messages[-2]["role"], "tool")
             self.assertEqual(messages[-1]["content"][1]["image_url"]["url"],

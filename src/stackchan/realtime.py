@@ -126,7 +126,7 @@ class Conversation:
     async def call_tools(self, response_id, calls):
         """Run a response's calls together, send their results in order, then ask for the reply to them.
 
-        Return whether the reply was asked for. The Saga firmware holds a photo until the head stops moving."""
+        Return whether the reply was asked for. Movements and the photo take turns, in order, in the Toolbox."""
         def interrupted():
             return response_id == self.cancelled_id
 

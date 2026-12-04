@@ -58,9 +58,11 @@ uv run --locked --env-file .env stackchan
    http://<MAC-LAN-IP>:12800/xiaozhi/ota/<STACKCHAN_TOKEN>
    ```
 
-   For a stock unit over USB, follow **Method A**’s manual steps. Back up NVS first because the sample CSV replaces the partition, including saved Wi-Fi settings. Use your device’s reported partition size and put the full URL above in the `ota_url,data,string,...` row, including the token. Restore your original backup to undo the change. [USB setup guide](https://github.com/rudyll/stackchan-ai-server#method-a--write-nvs-key-recommended) · [Espressif partition tool](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/partition-tables.html#partition-tool-parttool-py)
+   Over USB, follow **Method A**’s manual steps. Back up NVS first because the sample CSV replaces the partition, including saved Wi-Fi settings. Use your device’s reported partition size and put the full URL above in the `ota_url,data,string,...` row, including the token. Restore your original backup to undo the change. [USB setup guide](https://github.com/rudyll/stackchan-ai-server#method-a--write-nvs-key-recommended) · [Espressif partition tool](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/partition-tables.html#partition-tool-parttool-py)
    
-3. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** It shows up as connected on the [console](#chapter-5-tune-stackchan)’s **Home** page. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
+3. Install the [Stackchan Saga Patch](#chapter-6-stackchan-saga-patch) on the robot. The bridge needs it to nod, shake its head, and hold still for photos.
+
+4. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** It shows up as connected on the [console](#chapter-5-tune-stackchan)’s **Home** page. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
 
 ## Chapter 4. Try a scene
 
@@ -73,11 +75,9 @@ uv run --locked --env-file .env stackchan
 | “What’s the weather in Shanghai?” | With web search enabled, StackChan looks it up and names a source. |
 | “Good night, StackChan.” | StackChan says goodbye and closes the session. Two minutes of silence also ends it. |
 
-Head movement and camera access depend on the tools the firmware exposes. StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
+StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
 
 In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
-
-For smoother gestures and steadier photos, see the [Stackchan Saga Patch](#chapter-6-stackchan-saga-patch).
 
 ## Chapter 5. Tune StackChan
 
@@ -99,11 +99,11 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 
 ![StackChan turns toward a red origami crane on a lamp-lit workbench.](docs/banners/saga-firmware.webp)
 
-The Saga patch is an optional upgrade for M5Stack StackChan 1.6.2. Install it once on the robot and use it in both Local and Realtime. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
+The Saga patch is a small upgrade for M5Stack StackChan 1.6.2, and the bridge needs it. Install it once on the robot and use it in both Local and Realtime. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
 
 - **Smoother nods and shakes.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
 - **Steadier photos.** Ask “What am I holding?” while StackChan is turning or nodding. It waits for its head to settle, then holds still for the shot. It sends the picture in small pieces so the upload uses less memory.
-- **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**.
+- **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**. Updating replaces the patch, which the bridge needs.
 
 <details>
 <summary>Build and install the patch</summary>
