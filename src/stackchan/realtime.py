@@ -10,7 +10,6 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
 from . import search
 from .audio import RATE
-from .battery import NUMBERS, correct_reading
 from .settings import settings
 from .status import row
 from .tools import Toolbox
@@ -68,17 +67,12 @@ class Realtime:
             async with client.ws_connect(self.api_url, params={"model": self.model},
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
                 request = {"type": "response.create", "response": {
-                    "conversation": "none", "output_modalities": ["audio"], "instructions": instructions + (
-                        f"\nRecord both parts. First say exactly '{NUMBERS[level]} percent.' Then deliver the joke."),
+                    "conversation": "none", "output_modalities": ["audio"], "instructions": instructions,
                     "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": facts}]}],
                     "audio": {"output": {"voice": REALTIME.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
                 }}
-                for _ in range(2):
-                    await api.send_json(request)
-                    line, pcm = await recorded_line(api)
-                    if correct_reading(level, line):
-                        return line, pcm
-        raise ValueError("Realtime spoke the wrong battery percentage")
+                await api.send_json(request)
+                return await recorded_line(api)
 
     async def describe(self):
         """The rows Home shows about this backend."""

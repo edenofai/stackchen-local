@@ -73,12 +73,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             event = await self.events.get()
             self.assertEqual(event["type"], "response.create")
             self.assertIn("20 percent", event["response"]["input"][0]["content"][0]["text"])
-            await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(480)).decode()})
-            await api.send_json({"type": "response.output_audio_transcript.done", "transcript": "Seventeen percent."})
-            await api.send_json({"type": "response.done", "response": {"status": "completed"}})
-            self.assertEqual(await self.events.get(), event)
             await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(4800)).decode()})
-            await api.send_json({"type": "response.output_audio_transcript.done", "transcript": "Twenty percent."})
+            await api.send_json({"type": "response.output_audio_transcript.done",
+                                 "transcript": "I have twenty percent battery left. Plug me in."})
             await api.send_json({"type": "response.done", "response": {"status": "completed"}})
             response = await request
             self.assertEqual(response.status, 200)

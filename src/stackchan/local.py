@@ -11,7 +11,6 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from openai import APIError
 
 from . import agent, lmstudio
-from .battery import meter_line
 from .sentences import Sentences
 from .settings import settings
 from .status import row
@@ -57,8 +56,7 @@ class Local:
         await self.stack.aclose()
 
     async def battery_speech(self, instructions, facts, level):
-        joke = await lmstudio.battery_line(self.url, self.model, self.reasoning, instructions, facts)
-        line = meter_line(level, joke)
+        line = await lmstudio.battery_line(self.url, self.model, self.reasoning, instructions, facts)
         pcm, _ = await self.speech.synthesize(line, "english", mouth_cues=False)
         return line, pcm
 

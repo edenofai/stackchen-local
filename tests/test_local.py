@@ -16,7 +16,7 @@ import opuslib_next as opus
 
 from stackchan import agent, lmstudio, tools, visemes
 from stackchan.audio import FRAME_BYTES, RATE, SAMPLES
-from stackchan.battery import PREMISES, meter_line
+from stackchan.battery import PREMISES
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
@@ -105,7 +105,6 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
 
     async def test_battery_reminder_without_voice_session(self):
-        self.assertEqual(meter_line(0, "Twenty percent. Nice thumbs."), "Zero percent. Plug me in. Nice thumbs.")
         headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
         self.assertEqual((await self.client.get("/xiaozhi/battery/19")).status, 401)
         for level in ("21", "-1", "unknown"):
@@ -124,7 +123,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             audio = await response.read()
             self.assertTrue(audio.startswith(b"OggS"))
             self.assertIn(b"OpusHead", audio)
-            self.assertEqual(self.speech.spoken[-1], (meter_line(level, line), "english"))
+            self.assertEqual(self.speech.spoken[-1], (line, "english"))
             facts = self.requests[-1]["messages"][-1]["content"]
             self.assertIn(str(level), facts)
             self.assertIn(previous, facts)
