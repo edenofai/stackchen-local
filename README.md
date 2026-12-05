@@ -60,7 +60,7 @@ uv run --locked --env-file .env stackchan
 
    Over USB, follow **Method A**’s manual steps. Back up NVS first because the sample CSV replaces the partition, including saved Wi-Fi settings. Use your device’s reported partition size and put the full URL above in the `ota_url,data,string,...` row, including the token. Restore your original backup to undo the change. [USB setup guide](https://github.com/rudyll/stackchan-ai-server#method-a--write-nvs-key-recommended) · [Espressif partition tool](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/partition-tables.html#partition-tool-parttool-py)
    
-3. Install the [Stackchan Saga Patch](#chapter-6-stackchan-saga-patch) on the robot. The bridge needs it to nod, shake its head, and hold still for photos.
+3. For phonetic lip-sync in Local mode, nods, head shakes, and steadier photos, install the [Stackchan Saga Patch](#chapter-6-stackchan-saga-patch). You can use stock firmware for voice conversations.
 
 4. Reconnect Wi-Fi if needed, open **AI.AGENT**, then tap the screen or say **“Hi, StackChan.”** It shows up as connected on the [console](#chapter-5-tune-stackchan)’s **Home** page. [M5Stack wake-up guide](https://docs.m5stack.com/en/StackChan#ai-agent)
 
@@ -101,13 +101,12 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 
 ![StackChan turns toward a red origami crane on a lamp-lit workbench.](docs/banners/saga-firmware.webp)
 
-The Saga patch is a small upgrade for M5Stack StackChan 1.6.2, and the bridge needs it. Install it once on the robot and use it in both Local and Realtime. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
+The Saga patch upgrades M5Stack StackChan 1.6.2. Install it once on the robot to use the features below. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
 
+- **An expressive face.** StackChan brings its emotions to life with a new face and expression set. When thinking, it gazes up and to the left, even while talking.
 - **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
 - **Smoother speech.** StackChan gives speech playback priority over head movement and face animation. Once the head relaxes, it stops asking the servos whether they are moving.
-- **A mouth that speaks.** In **AI.AGENT**, StackChan’s face is honey amber. In Local, its mouth shapes each sound as you hear it, and its lips meet on P, B and M. In Realtime, it opens and closes. While StackChan looks something up, it glances up and aside under two small brows. [How lip-sync works](docs/lipsync.md)
-- **Steadier photos.** Ask “What am I holding?” while StackChan is turning or nodding. It waits for its head to settle, then holds still for the shot. It sends the picture in small pieces so the upload uses less memory.
-- **You choose when to update.** **AI.AGENT** skips firmware updates at startup, so your patch stays in place. When you want to update, open **SETUP → Firmware → Check for Updates**. Updating replaces the patch, which the bridge needs.
+- **A mouth that speaks.** StackChan shapes its mouth to each sound in Local mode, bringing its lips together for P, B, and M. The animation follows its voice and stops when interrupted. In Realtime, its mouth opens and closes as it speaks. 
 
 <details>
 <summary>Build and install the patch</summary>
@@ -133,7 +132,7 @@ The build checks the speech and servo fixes in the firmware sources. Before flas
 
 Back up the robot’s flash and identify its active firmware slot. Use ESP-IDF’s OTA tool to write the image to the other slot. Verify the write, select that slot, and reboot. With the bridge running, open **AI.AGENT** so the robot can confirm the installation. [M5Stack build guide](https://github.com/m5stack/StackChan/blob/0808a479697b2ad8ce4d5edc3eba243ada8d39bc/firmware/README.md) · [ESP-IDF OTA tool](https://github.com/espressif/esp-idf/blob/v6.1/components/app_update/otatool.py)
 
-In our hardware test, StackChan skipped a forced update at startup, nodded, shook its head, and sent a 320 × 240 photo to the Mac.
+On hardware, we verified the flashed image by reading it back. StackChan negotiated lip-sync, played English and Mandarin replies with mouth cues, and returned to listening after each phrase. Earlier hardware checks covered skipping a forced update at startup, nodding, shaking the head, and sending a 320 × 240 photo to the Mac.
 
 </details>
 
@@ -141,10 +140,18 @@ In our hardware test, StackChan skipped a forced update at startup, nodded, shoo
 
 The bridge handles XiaoZhi connections, and both backends share the same device tools. [Bridge](src/stackchan/server.py) · [Local](src/stackchan/local.py) · [Realtime](src/stackchan/realtime.py) · [Device tools](src/stackchan/tools.py) · [Console](src/stackchan/admin.py)
 
-Run the tests on an Apple Silicon Mac without a robot, models, or API credits.
+Run the bridge tests on an Apple Silicon Mac without a robot, models, or API credits.
 
 ```sh
 uv run --locked --extra local python -m unittest discover -s tests -v
+```
+
+Run the firmware host tests from the root of the patched **StackChan firmware checkout**. They cover mouth timing after a playback stall, the final pose as the speaker buffer drains, and head movement.
+
+```sh
+cmake -S firmware/tests -B build/tests
+cmake --build build/tests
+ctest --test-dir build/tests --output-on-failure
 ```
 
 After changing the settings models in `src/stackchan/settings.py`, regenerate the schema with `uv run --locked python -m stackchan.settings`.

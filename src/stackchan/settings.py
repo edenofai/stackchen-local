@@ -56,9 +56,7 @@ class Local(Section):
     model: str = Field(title="Model", description="An LM Studio model. Choose one with tool use, and a vision model "
                                                   "for camera questions.")
     reasoning: Literal["none", "low", "medium", "high"] = Field(
-        "low", title="Reasoning", description="How much the model thinks before it replies. With low, Qwen3.8 27B calls "
-                                       "its tools when asked, such as to nod, where with none it often only says it "
-                                       "did; each reply starts about 2 s later. Higher levels think longer.")
+        "low", title="Reasoning", description="How much the model thinks before it replies. Higher levels think longer.")
 
 
 class Voices(Section):
