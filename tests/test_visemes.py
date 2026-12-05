@@ -10,8 +10,8 @@ import opuslib_next as opus
 from stackchan.audio import Audio, FRAME_BYTES, RATE, SAMPLES
 from stackchan.device import Device
 from stackchan.speech import Speech
-from stackchan.visemes import (AFTER, AH, BEFORE, CLOSED, EE, GLIDES, NARROW, OO, REST, SCHWA, SLOT, SOUNDS, UNIT,
-                               frame, spans)
+from stackchan.visemes import (AFTER, AH, BEFORE, CLOSED, EARLY, EE, GLIDES, NARROW, OO, REST, SCHWA, SLOT, SOUNDS,
+                               UNIT, frame, spans)
 from support import ROOT
 
 
@@ -35,22 +35,38 @@ def placed(runs, first=0):
 
 class SpansTest(unittest.TestCase):
     def test_each_sound_gets_its_pose_and_time(self):
-        # The stress marks' time goes to the vowels after them, and the silence at both ends is rest.
+        # The stress marks' time goes to the vowels after them, and the silence at both ends is rest. Every
+        # pose is 45 ms early: Kokoro's audio runs that far ahead of its durations.
+        self.assertEqual(EARLY, RATE * 45 // 1000)
         self.assertEqual(timed(*PEEKABOO), [
-            (REST, 17 * UNIT), (CLOSED, 2 * UNIT), (EE, 5 * UNIT), (NARROW, 3 * UNIT), (SCHWA, 2 * UNIT),
-            (CLOSED, 2 * UNIT), (OO, 18 * UNIT), (REST, 9 * UNIT), (REST, UNIT)])
+            (REST, 17 * UNIT - EARLY), (CLOSED, 2 * UNIT), (EE, 5 * UNIT), (NARROW, 3 * UNIT), (SCHWA, 2 * UNIT),
+            (CLOSED, 2 * UNIT), (OO, 18 * UNIT), (REST, 10 * UNIT + EARLY)])
+
+    def test_a_break_between_words_belongs_to_the_next_word(self):
+        self.assertEqual(timed("pi bu", [4, 1, 2, 3, 1, 3, 1]), [
+            (REST, 4 * UNIT - EARLY), (CLOSED, UNIT), (EE, 2 * UNIT), (CLOSED, 4 * UNIT), (OO, 3 * UNIT),
+            (REST, UNIT + EARLY)])
+
+    def test_a_pause_is_rest(self):
+        paused = [(REST, 4 * UNIT - EARLY), (CLOSED, UNIT), (EE, 2 * UNIT), (REST, 4 * UNIT), (CLOSED, UNIT),
+                  (OO, 3 * UNIT), (REST, UNIT + EARLY)]
+        self.assertEqual(timed("pi bu", [4, 1, 2, 4, 1, 3, 1]), paused)  # longer than a break between words
+        self.assertEqual(timed("pi, bu", [4, 1, 2, 2, 2, 1, 3, 1]), paused)  # the comma and the space together
+        self.assertEqual(timed(" pi", [4, 1, 1, 1, 1]), [  # no word before it
+            (REST, 5 * UNIT - EARLY), (CLOSED, UNIT), (EE, UNIT), (REST, UNIT + EARLY)])
 
     def test_mandarin_tones_and_aspiration_lengthen_their_sound(self):
         self.assertEqual(timed("tʰu↘", [4, 1, 2, 6, 3, 5]), [
-            (REST, 4 * UNIT), (NARROW, 3 * UNIT), (OO, 9 * UNIT), (REST, 5 * UNIT)])
+            (REST, 4 * UNIT - EARLY), (NARROW, 3 * UNIT), (OO, 9 * UNIT), (REST, 5 * UNIT + EARLY)])
 
     def test_a_diphthong_glides_between_two_poses(self):
         self.assertEqual(timed("bˈI", [1, 2, 1, 4, 1]), [
-            (REST, UNIT), (CLOSED, 2 * UNIT), (AH, 5 * UNIT // 2), (EE, 5 * UNIT - 5 * UNIT // 2), (REST, UNIT)])
+            (CLOSED, 2 * UNIT), (AH, 5 * UNIT // 2), (EE, 5 * UNIT - 5 * UNIT // 2), (REST, 2 * UNIT)])
 
     def test_symbols_kokoro_drops_have_no_duration(self):
         # Kokoro's vocabulary has ɡ (U+0261) but not the ASCII g, so "go" reaches it as "o".
-        self.assertEqual(timed("go", [1, 3, 1]), [(REST, UNIT), (SOUNDS["o"], 3 * UNIT), (REST, UNIT)])
+        # Silence shorter than the 45 ms the poses move ahead gives them all it has.
+        self.assertEqual(timed("go", [1, 3, 1]), [(SOUNDS["o"], 3 * UNIT), (REST, 2 * UNIT)])
 
     def test_timing_that_does_not_add_up_is_refused(self):
         phonemes, durations = PEEKABOO
@@ -84,9 +100,9 @@ class SynthesisTest(unittest.TestCase):
             pcm, cues = speech._synthesize("Peekaboo!", "english")
         expected = np.concatenate([part.audio[0] for part in parts])
         self.assertEqual(pcm, (expected * 32767).astype("<i2").tobytes())
-        self.assertEqual(cues, [(REST, UNIT), (CLOSED, UNIT), (REST, UNIT),
+        self.assertEqual(cues, [(CLOSED, UNIT), (REST, 2 * UNIT),
                                 (REST, SLOT), (SCHWA, SLOT),
-                                (REST, UNIT), (EE, UNIT), (REST, UNIT)])
+                                (EE, UNIT), (REST, 2 * UNIT)])
 
 
 class FrameTest(unittest.TestCase):
@@ -94,7 +110,7 @@ class FrameTest(unittest.TestCase):
         cues = placed(timed(*PEEKABOO))
         words = [frame(cues, start) for start in range(0, cues[-1][2], SAMPLES)]
         self.assertEqual([f"{word:04x}" for word in words], [
-            "0000", "0000", "0000", "0001", "0333", "0227", "0155", "0555", "0555", "0555", "0500", "0000", "0000"])
+            "0000", "0000", "0000", "0013", "0332", "0271", "0555", "0555", "0555", "0550", "0000", "0000", "0000"])
 
     def test_a_brief_closure_always_shows_once(self):
         vowel = 10 * SLOT
@@ -142,7 +158,7 @@ class DeviceTest(unittest.IsolatedAsyncioTestCase):
         whole, socket = self.device()
         await whole.play(bytes(samples * 2), flush=True, cues=runs)
         expected = self.words(socket)
-        self.assertEqual(expected[3:7], ["0001", "0333", "0227", "0155"])
+        self.assertEqual(expected[3:7], ["0013", "0332", "0271", "0555"])
         self.assertEqual(len(expected), -(-samples // SAMPLES))  # the last, partial frame is padded out at rest
 
         pieces, socket = self.device()

@@ -23,6 +23,10 @@ SOUNDS = {symbol: pose for pose, symbols in (
 GLIDES = {"A": (EH, EE), "I": (AH, EE), "O": (OH, OO), "Q": (SCHWA, OO), "W": (AH, OO), "Y": (AH, EE)}
 BEFORE = "ˈˌ"  # stress marks: their time belongs to the sound that follows
 AFTER = "ːʰʲ̃ᵝ↓→↗↘"  # length, aspiration, nasality and tone: their time belongs to the sound before
+# Measured on Kokoro's audio: each sound is heard about 45 ms before its durations say. A break of up to 75 ms
+# between two words is as loud as speech and sounds like the word that follows; from 100 ms it is a real pause.
+EARLY = RATE * 45 // 1000  # samples every pose is moved ahead, out of the silence that starts each result
+GAP = 3 * UNIT  # the longest break between two sounds that is not a pause: its time goes to the next sound
 
 
 def spans(phonemes, durations, vocab, samples):
@@ -38,19 +42,27 @@ def spans(phonemes, durations, vocab, samples):
     if (len(durations) != len(symbols) + 2 or any(type(n) is not int or n <= 0 for n in durations)
             or sum(durations) * UNIT != samples):
         return None
-    runs, stress = [[REST, durations[0] * UNIT]], 0
+    early = min(EARLY, durations[0] * UNIT)
+    runs, pause, stress = [], durations[0] * UNIT - early, 0  # pause: silence not yet given to a run
     for symbol, units in zip(symbols, durations[1:-1]):
-        if symbol in AFTER:
+        if SOUNDS.get(symbol) == REST or (symbol in AFTER and (pause or not runs)):
+            pause += units * UNIT
+        elif symbol in AFTER:
             runs[-1][1] += units * UNIT
         elif symbol in BEFORE:
             stress += units * UNIT
         else:
             length, stress = units * UNIT + stress, 0
+            if runs and pause <= GAP:  # a break between two words, not a pause
+                length, pause = length + pause, 0
+            if pause:
+                runs.append([REST, pause])
+                pause = 0
             if glide := GLIDES.get(symbol):
                 runs += [[glide[0], length // 2], [glide[1], length - length // 2]]
             else:  # a symbol a newer vocabulary adds is most likely a consonant
                 runs.append([SOUNDS.get(symbol, NARROW), length])
-    runs.append([REST, durations[-1] * UNIT + stress])
+    runs.append([REST, pause + stress + durations[-1] * UNIT + early])
     return [tuple(run) for run in runs]
 
 
