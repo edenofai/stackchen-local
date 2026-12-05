@@ -187,18 +187,19 @@ index 4cd3497..7dd84b2 100644
 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..2ae9312 100644
+index b43b893..5f50345 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
   * SPDX-License-Identifier: MIT
   */
  #include "stackchan_display.h"
++#include <application.h>
 +#include <atomic>
  #include <esp_log.h>
  #include <esp_err.h>
  #include <esp_lvgl_port.h>
-@@ -15,6 +16,7 @@
+@@ -15,6 +17,7 @@
  #include <lvgl.h>
  #include <lvgl_theme.h>
  #include <stackchan/stackchan.h>
@@ -206,7 +207,7 @@ index b43b893..2ae9312 100644
  #include <assets/lang_config.h>
  #include <hal/hal.h>
 
-@@ -251,7 +253,7 @@ void StackChanAvatarDisplay::SetupUI()
+@@ -251,7 +254,7 @@ void StackChanAvatarDisplay::SetupUI()
 
      ESP_LOGI(TAG, "Creating Stack-chan Avatar...");
 
@@ -215,7 +216,7 @@ index b43b893..2ae9312 100644
      avatar->init(lv_screen_active());
      avatar->getPanel()->onClick().connect([]() {
          static uint32_t last_toggle_tick = 0;
-@@ -287,7 +289,7 @@ void StackChanAvatarDisplay::SetupUI()
+@@ -287,7 +290,7 @@ void StackChanAvatarDisplay::SetupUI()
 
  void StackChanAvatarDisplay::LvglLock()
  {
@@ -224,7 +225,7 @@ index b43b893..2ae9312 100644
          ESP_LOGE("Display", "Failed to lock display");
      }
  }
-@@ -363,6 +365,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+@@ -363,6 +366,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
          // Return to default pose
          auto& motion = GetStackChan().motion();
          motion.pitchServo().moveWithSpeed(0, 80);
@@ -234,7 +235,7 @@ index b43b893..2ae9312 100644
 
      } else if (strcmp(emotion, "doubtful") == 0) {
          avatar.setEmotion(Emotion::Doubt);
-@@ -467,7 +472,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
+@@ -467,7 +473,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
@@ -243,33 +244,63 @@ index b43b893..2ae9312 100644
  bool hal_bridge::is_xiaozhi_ready()
  {
      return _is_xiaozhi_ready;
-@@ -492,6 +497,7 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -492,40 +498,37 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      DisplayLockGuard lock(this);
 
 +    if (!lock) return;
++    const bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
++    // HTTP notifications carry plain audio even when the open voice channel supplies mouth poses.
++    const bool animate_mouth = speaking && (Application::GetInstance().GetDeviceState() == kDeviceStateNotifying ||
++                                            !lipsync::Visemes().enabled());
++    if (animate_mouth && speaking_modifier_id_ < 0) {
++        speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
++    } else if (!animate_mouth && speaking_modifier_id_ >= 0) {
++        stackchan.removeModifier(speaking_modifier_id_);
++        avatar.mouth().setWeight(0);
++        speaking_modifier_id_ = -1;
++    }
++
      bool is_idle      = false;
      bool is_listening = false;
 
-@@ -508,6 +514,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+     if (strcmp(status, Lang::Strings::LISTENING) == 0) {
+-        if (speaking_modifier_id_ >= 0) {
+-            // Start speaking
+-            stackchan.removeModifier(speaking_modifier_id_);
+-            avatar.mouth().setWeight(0);
+-            speaking_modifier_id_ = -1;
+-        }
+-
+         GetHAL().setRgbColor(0, 0, 50, 0);
+         GetHAL().refreshRgb();
 
      } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
          _is_xiaozhi_ready = true;
+-
+-        if (speaking_modifier_id_ >= 0) {
+-            // Stop speaking
+-            stackchan.removeModifier(speaking_modifier_id_);
+-            avatar.mouth().setWeight(0);
+-            speaking_modifier_id_ = -1;
+-        }
 +        motion.pitchServo().cancelGesture();
 +        motion.yawServo().cancelGesture();
 
-         if (speaking_modifier_id_ >= 0) {
-             // Stop speaking
-@@ -522,7 +530,8 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+         is_idle = true;
+
+         GetHAL().setRgbColor(0, 0, 0, 0);
          GetHAL().refreshRgb();
 
-     } else if (strcmp(status, Lang::Strings::SPEAKING) == 0) {
+-    } else if (strcmp(status, Lang::Strings::SPEAKING) == 0) {
 -        if (speaking_modifier_id_ < 0) {
-+        // Speech that comes with mouth poses moves the mouth itself.
-+        if (speaking_modifier_id_ < 0 && !lipsync::Visemes().enabled()) {
-             speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
-         }
-
+-            speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
+-        }
+-
++    } else if (speaking) {
+         GetHAL().setRgbColor(0, 0, 0, 50);
+         GetHAL().refreshRgb();
+     } else {
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
 index 3ca8a14..3bf7770 100644
 --- a/firmware/main/hal/hal.cpp

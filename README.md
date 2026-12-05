@@ -104,6 +104,7 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 The Saga patch upgrades M5Stack StackChan 1.6.2. Install it once on the robot to use the features below. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
 
 - **An expressive face.** StackChan brings its emotions to life with a new face and expression set. When thinking, it gazes up and to the left, even while talking.
+- **Low-battery wisecracks.** At 20%, 10%, and 5% battery, StackChan puts on a sad face and moves its mouth as it delivers a fresh, sarcastic plea for the charger. If you’re chatting, it waits for a pause.
 - **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
 - **Smoother speech.** StackChan gives speech playback priority over head movement and face animation. Once the head relaxes, it stops asking the servos whether they are moving.
 - **A mouth that speaks.** StackChan shapes its mouth to each sound in Local mode, bringing its lips together for P, B, and M. The animation follows its voice and stops when interrupted. In Realtime, its mouth opens and closes as it speaks. 

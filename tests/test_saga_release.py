@@ -22,6 +22,13 @@ class SagaReleaseTest(unittest.TestCase):
         self.assertIn('cJSON_AddBoolToObject(features, "saga_viseme_v1", true);',
                       additions("firmware/patches/xiaozhi-esp32.patch"))
 
+    def test_patch_preserves_mouth_animation_for_plain_notifications(self):
+        display = " ".join(additions("firmware/main/hal/board/stackchan_display.cc").split())
+        self.assertIn("speaking && (Application::GetInstance().GetDeviceState() == kDeviceStateNotifying || "
+                      "!lipsync::Visemes().enabled())", display)
+        self.assertIn("else if (!animate_mouth && speaking_modifier_id_ >= 0) { "
+                      "stackchan.removeModifier(speaking_modifier_id_); avatar.mouth().setWeight(0);", display)
+
     def test_patch_bounds_servo_reads_before_touching_the_bus(self):
         servo = additions("firmware/main/stackchan/motion/servo.cpp")
         self.assertIn("else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {\n"
