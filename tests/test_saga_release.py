@@ -29,6 +29,11 @@ class SagaReleaseTest(unittest.TestCase):
         self.assertIn("else if (!animate_mouth && speaking_modifier_id_ >= 0) { "
                       "stackchan.removeModifier(speaking_modifier_id_); avatar.mouth().setWeight(0);", display)
 
+    def test_only_completed_playback_consumes_a_battery_warning(self):
+        vendor = additions("firmware/patches/xiaozhi-esp32.patch")
+        self.assertIn("battery_warnings_.spoken = success;", vendor)
+        self.assertNotIn("battery_warnings_.spoken = true;", vendor)
+
     def test_patch_bounds_servo_reads_before_touching_the_bus(self):
         servo = additions("firmware/main/stackchan/motion/servo.cpp")
         self.assertIn("else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {\n"

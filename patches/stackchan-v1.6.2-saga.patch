@@ -79,7 +79,7 @@ index aab08f0..d49cbd4 100644
  void board_set_backlight_brightness(uint8_t brightness, bool permanent = false);
  uint8_t board_get_backlight_brightness();
 diff --git a/firmware/main/hal/board/stackchan.cc b/firmware/main/hal/board/stackchan.cc
-index e4ab07a..2c72a97 100644
+index e4ab07a..65c7107 100644
 --- a/firmware/main/hal/board/stackchan.cc
 +++ b/firmware/main/hal/board/stackchan.cc
 @@ -363,6 +363,8 @@ private:
@@ -91,15 +91,17 @@ index e4ab07a..2c72a97 100644
      bool last_power_save_enabled_             = false;
      int64_t last_power_state_check_ms_        = 0;
      int64_t last_power_error_log_ms_          = 0;
-@@ -398,6 +400,7 @@ private:
+@@ -398,6 +400,9 @@ private:
  
          {
              std::lock_guard<std::mutex> lock(power_state_mutex_);
-+            reminder_sample_us_ = (status_err == ESP_OK && level_err == ESP_OK) ? esp_timer_get_time() : 0;
++            if (status_err == ESP_OK && level_err == ESP_OK) {
++                reminder_sample_us_ = esp_timer_get_time();
++            }
              if (status_err == ESP_OK) {
                  power_state_.has_external_power = has_external_power;
                  power_state_.charging           = charging;
-@@ -460,10 +463,18 @@ private:
+@@ -460,10 +465,18 @@ private:
  
          power_save_timer_ = new PowerSaveTimer(-1, seconds_to_sleep, seconds_to_shutdown);
          power_save_timer_->OnEnterSleepMode([this]() {
@@ -118,17 +120,15 @@ index e4ab07a..2c72a97 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -730,6 +741,15 @@ public:
+@@ -730,6 +743,13 @@ public:
          return true;
      }
  
 +    hal_bridge::ReminderPower GetReminderPower()
 +    {
 +        std::lock_guard<std::mutex> lock(power_state_mutex_);
-+        if (!reminder_sample_us_ || esp_timer_get_time() - reminder_sample_us_ > 2500000) {
-+            return {-1, false, reminder_sleeping_};
-+        }
-+        return {power_state_.battery_level, power_state_.has_external_power, reminder_sleeping_};
++        const bool fresh = reminder_sample_us_ && esp_timer_get_time() - reminder_sample_us_ <= 2'500'000;
++        return {fresh ? power_state_.battery_level : -1, power_state_.has_external_power, reminder_sleeping_};
 +    }
 +
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override
@@ -1627,13 +1627,13 @@ index f621c64..09ec61d 100644
 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..635a10c 100644
+index 1bad4f5..bd82fb6 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
  diff --git a/main/application.cc b/main/application.cc
 -index 31de205..50096d8 100644
-+index 31de205..24c9329 100644
++index 31de205..2b7687f 100644
  --- a/main/application.cc
  +++ b/main/application.cc
  @@ -1,4 +1,5 @@
@@ -1754,7 +1754,7 @@ index 1bad4f5..635a10c 100644
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -86,11 +155,193 @@ index 31de205..50096d8 100644
+@@ -86,11 +155,194 @@ index 31de205..50096d8 100644
               SetDeviceState(kDeviceStateIdle);
               return;
           }
@@ -1783,7 +1783,7 @@ index 1bad4f5..635a10c 100644
 +             audio_service_.EnableVoiceProcessing(false);
 +             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
 +             break;
-+@@ -1098,6 +1088,96 @@ void Application::ConfigureWakeWordForListening() {
++@@ -1098,6 +1088,97 @@ void Application::ConfigureWakeWordForListening() {
 + #endif
 + }
 + 
@@ -1806,7 +1806,9 @@ index 1bad4f5..635a10c 100644
 ++        battery_face_until_us_ = 0;
 ++    }
 ++    if (power.external_power) battery_warnings_ = {};
-++    if (battery_request_id_ && (!stage || (!battery_warnings_.spoken && stage != battery_warnings_.stage))) {
+++    if (battery_request_id_ &&
+++        (power.external_power || power.sleeping ||
+++         (stage != battery_warnings_.stage && GetDeviceState() != kDeviceStateNotifying))) {
 ++        EndBatteryReminder(true);
 ++    }
 ++    if (!stage || battery_request_id_ || notify_player_.IsBusy() || !BatteryGap()) return;
@@ -1833,7 +1835,7 @@ index 1bad4f5..635a10c 100644
 ++        [this](uint32_t id, bool success) {
 ++            Schedule([this, id, success]() {
 ++                if (id != battery_request_id_) return;
-++                if (!success) battery_warnings_.spoken = false;
+++                battery_warnings_.spoken = success;
 ++                EndBatteryReminder(true);
 ++            });
 ++        },
@@ -1861,7 +1863,6 @@ index 1bad4f5..635a10c 100644
 ++    audio_service_.EnableVoiceProcessing(false);
 ++    audio_service_.ResetDecoder();
 ++    battery_face_until_us_ = 0;
-++    battery_warnings_.spoken = true;
 ++    return true;
 ++}
 ++
@@ -1880,7 +1881,7 @@ index 1bad4f5..635a10c 100644
 + void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
 +     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
 +         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
-+@@ -1145,6 +1225,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
++@@ -1145,6 +1226,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
 + }
 + 
 + void Application::StopNotification() {
@@ -1891,7 +1892,7 @@ index 1bad4f5..635a10c 100644
 +     notify_player_.Stop();
 +     audio_service_.ResetDecoder();
 +     auto& board = Board::GetInstance();
-+@@ -1298,6 +1382,8 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
++@@ -1298,6 +1383,8 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 + }
 + 
 + bool Application::CanEnterSleepMode() {
@@ -1950,7 +1951,7 @@ index 1bad4f5..635a10c 100644
       void CheckAssetsVersion();
       void CheckNewVersion();
       void InitializeProtocol();
-@@ -98,8 +349,68 @@ index f2b9a00..68f01d1 100644
+@@ -98,8 +350,68 @@ index f2b9a00..68f01d1 100644
       void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
@@ -2020,7 +2021,7 @@ index 1bad4f5..635a10c 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +421,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +422,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -2072,7 +2073,7 @@ index 1bad4f5..635a10c 100644
           return false;
       }
   
-@@ -151,7 +464,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +465,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -2081,7 +2082,7 @@ index 1bad4f5..635a10c 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +473,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +474,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -2090,7 +2091,7 @@ index 1bad4f5..635a10c 100644
           }
       }
   
-@@ -170,9 +483,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +484,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -2125,7 +2126,7 @@ index 1bad4f5..635a10c 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +515,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +516,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -2143,7 +2144,7 @@ index 1bad4f5..635a10c 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +540,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +541,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -2178,7 +2179,7 @@ index 1bad4f5..635a10c 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +578,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +579,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -2307,7 +2308,7 @@ index 1bad4f5..635a10c 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +631,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +632,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -2379,7 +2380,7 @@ index 1bad4f5..635a10c 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +710,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +711,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -2388,7 +2389,7 @@ index 1bad4f5..635a10c 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +727,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +728,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
@@ -2433,7 +2434,7 @@ index 1bad4f5..635a10c 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +768,14 @@ index f36d26a..0f3f383 100644
+@@ -402,6 +769,14 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -2448,7 +2449,7 @@ index 1bad4f5..635a10c 100644
  diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
  index 9d1ff25..a94807f 100644
  --- a/main/boards/common/i2c_device.cc
-@@ -538,6 +912,126 @@ index 4b034b4..1028e73 100644
+@@ -538,6 +913,126 @@ index 4b034b4..1028e73 100644
       virtual ~CoreS3AudioCodec();
   
       virtual void SetOutputVolume(int volume) override;
@@ -2575,7 +2576,7 @@ index 1bad4f5..635a10c 100644
  diff --git a/main/ota.cc b/main/ota.cc
  index 124d333..5d0c002 100644
  --- a/main/ota.cc
-@@ -598,3 +1092,137 @@ index eda3fd7..ce17ee5 100644
+@@ -598,3 +1093,137 @@ index eda3fd7..ce17ee5 100644
       bool has_serial_number_ = false;
       bool has_activation_challenge_ = false;
       std::string current_version_;
