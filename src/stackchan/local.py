@@ -11,6 +11,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from openai import APIError
 
 from . import agent, lmstudio
+from .battery import LEVEL_PLACEHOLDER, fill_battery_level
 from .sentences import Sentences
 from .settings import settings
 from .status import row
@@ -56,7 +57,10 @@ class Local:
         await self.stack.aclose()
 
     async def battery_speech(self, instructions, facts, level):
+        instructions += (f"\nWrite {LEVEL_PLACEHOLDER} exactly once in the opening sentence in place of the whole "
+                         f"battery percentage, including the unit. Example: I only have {LEVEL_PLACEHOLDER} battery left.")
         line = await lmstudio.battery_line(self.url, self.model, self.reasoning, instructions, facts)
+        line = fill_battery_level(level, line)
         pcm, _ = await self.speech.synthesize(line, "english", mouth_cues=False)
         return line, pcm
 

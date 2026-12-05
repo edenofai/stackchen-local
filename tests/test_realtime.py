@@ -11,6 +11,7 @@ from yarl import URL
 import opuslib_next as opus
 
 from stackchan.audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
+from stackchan.battery import correct_reading
 from stackchan.camera import CAMERA
 from stackchan.device import Device
 from stackchan.realtime import MODEL, Conversation, Realtime
@@ -65,21 +66,54 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def test_realtime_battery_reminder_without_microphone(self):
+    async def recorded_battery_reminder(self, level, transcript):
         async with asyncio.timeout(5):
-            request = asyncio.ensure_future(self.client.get("/xiaozhi/battery/20", headers={
+            request = asyncio.ensure_future(self.client.get(f"/xiaozhi/battery/{level}?played=0", headers={
                 "Device-Id": "robot", "Authorization": "Bearer robot-secret"}))
             api = await self.connected.get()
             event = await self.events.get()
             self.assertEqual(event["type"], "response.create")
-            self.assertIn("20 percent", event["response"]["input"][0]["content"][0]["text"])
+            self.assertIn(f"{level} percent", event["response"]["input"][0]["content"][0]["text"])
             await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(4800)).decode()})
-            await api.send_json({"type": "response.output_audio_transcript.done",
-                                 "transcript": "I have twenty percent battery left. Plug me in."})
+            if transcript is not None:
+                await api.send_json({"type": "response.output_audio_transcript.done", "transcript": transcript})
             await api.send_json({"type": "response.done", "response": {"status": "completed"}})
-            response = await request
-            self.assertEqual(response.status, 200)
-            self.assertIn(b"OpusHead", await response.read())
+            return await request
+
+    async def test_realtime_battery_reminder_without_microphone(self):
+        response = await self.recorded_battery_reminder(20, "I have twenty percent battery left. Plug me in.")
+        self.assertEqual(response.status, 200)
+        self.assertIn(b"OpusHead", await response.read())
+
+    async def test_realtime_rejects_wrong_or_missing_reading(self):
+        for transcript in ("I have twenty percent battery left. Plug me in.", None):
+            with self.subTest(transcript=transcript), self.assertLogs(level="ERROR"):
+                response = await self.recorded_battery_reminder(5, transcript)
+                self.assertEqual(response.status, 503)
+                self.assertNotIn(b"OpusHead", await response.read())
+        response = await self.recorded_battery_reminder(5, "I'm at 5% battery. Plug me in.")
+        self.assertEqual(response.status, 200)
+        self.assertIn(b"OpusHead", await response.read())
+
+    def test_battery_reading_uses_the_amount_in_the_opening_sentence(self):
+        for level, transcript in (
+            (0, "Zero per cent battery left. Plug me in."),
+            (5, "Five percent. Your phone gets a hundred percent of your attention."),
+            (19, "I only have nineteen percent battery left. Nice thumbs."),
+        ):
+            with self.subTest(transcript=transcript):
+                self.assertTrue(correct_reading(level, transcript))
+        for transcript in (
+            "I have twenty-five percent battery left.",
+            "I have twenty five percent battery left.",
+            "I have five point five percent battery left.",
+            "I have 5.5% battery left.",
+            "I have twenty percent battery left. That's five percent, right?",
+            "Plug me in. I have five percent battery left.",
+            "I have five percent or twenty percent left.",
+        ):
+            with self.subTest(transcript=transcript):
+                self.assertFalse(correct_reading(5, transcript))
 
     async def test_bootstrap_and_auth(self):
         for method in ("get", "post"):

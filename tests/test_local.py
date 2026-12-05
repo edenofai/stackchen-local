@@ -109,26 +109,47 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/xiaozhi/battery/19")).status, 401)
         for level in ("21", "-1", "unknown"):
             self.assertEqual((await self.client.get("/xiaozhi/battery/" + level, headers=headers)).status, 400)
-        for robot, level, line, previous in [("robot-1", 20, "Aborted.", "(first reminder)"),
-                                             ("robot-1", 19, "First joke.", "(first reminder)"),
-                                             ("robot-1", 10, "New joke.", "First joke."),
-                                             ("robot-1", 5, "Final joke.", "New joke."),
-                                             ("robot-2", 8, "Already low.", "(first reminder)"),
-                                             ("robot-2", 0, "Last call.", "Already low.")]:
+        for robot, level, word, joke, previous in [
+            ("robot-1", 20, "twenty", "Aborted.", "(first reminder)"),
+            ("robot-1", 19, "nineteen", "First joke.", "(first reminder)"),
+            ("robot-1", 10, "ten", "New joke.", "First joke."),
+            ("robot-1", 5, "five", "Final joke.", "New joke."),
+            ("robot-2", 8, "eight", "Already low.", "(first reminder)"),
+            ("robot-2", 0, "zero", "Last call.", "Already low."),
+        ]:
             headers["Device-Id"] = robot
-            self.replies.append(line)
+            self.replies.append(f"I have <battery_level> battery left. {joke}")
             response = await self.client.get(f"/xiaozhi/battery/{level}", headers=headers)
             self.assertEqual(response.status, 200)
             self.assertEqual(response.content_type, "audio/ogg")
             audio = await response.read()
             self.assertTrue(audio.startswith(b"OggS"))
             self.assertIn(b"OpusHead", audio)
-            self.assertEqual(self.speech.spoken[-1], (line, "english"))
-            facts = self.requests[-1]["messages"][-1]["content"]
+            self.assertEqual(self.speech.spoken[-1], (f"I have {word} percent battery left. {joke}", "english"))
+            instructions, facts = (message["content"] for message in self.requests[-1]["messages"])
+            self.assertIn("<battery_level>", instructions)
             self.assertIn(str(level), facts)
             self.assertIn(previous, facts)
         async with self.backend.memory.conn.execute("SELECT COUNT(*) FROM robots") as rows:
             self.assertEqual(await rows.fetchone(), (0,))
+
+    async def test_battery_reminder_rejects_malformed_placeholder_before_synthesis(self):
+        headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
+        for line in (
+            "I have twenty percent battery left. Plug me in.",
+            "I have <battery_level> battery left. Repeating: <battery_level>.",
+            "Nice thumbs! I have <battery_level> battery left.",
+            "I have twenty percent or <battery_level> battery left. Plug me in.",
+        ):
+            with self.subTest(line=line), self.assertLogs(level="ERROR"):
+                self.replies.append(line)
+                response = await self.client.get("/xiaozhi/battery/5?played=0", headers=headers)
+                self.assertEqual(response.status, 503)
+                self.assertFalse(self.speech.spoken)
+        self.replies.append("I have <battery_level> battery left. Try that charger.")
+        response = await self.client.get("/xiaozhi/battery/5?played=0", headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.speech.spoken, [("I have five percent battery left. Try that charger.", "english")])
 
     async def test_battery_reminder_defers_to_new_conversation(self):
         device, _ = await self.connect([])
@@ -148,7 +169,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             (20, 2, "Recharged.", "Final joke."),
             (8, 0, "Rebooted.", "(first reminder)"),
         ]:
-            self.replies.append(line)
+            self.replies.append(f"I have <battery_level> battery left. {line}")
             response = await self.client.get(f"/xiaozhi/battery/{level}?played={played}", headers=headers)
             self.assertEqual(response.status, 200)
             self.assertTrue((await response.read()).startswith(b"OggS"))

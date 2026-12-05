@@ -10,6 +10,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
 from . import search
 from .audio import RATE
+from .battery import correct_reading
 from .settings import settings
 from .status import row
 from .tools import Toolbox
@@ -72,7 +73,10 @@ class Realtime:
                     "audio": {"output": {"voice": REALTIME.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
                 }}
                 await api.send_json(request)
-                return await recorded_line(api)
+                line, pcm = await recorded_line(api)
+        if not correct_reading(level, line):
+            raise ValueError(f"Realtime reminder did not open with the measured {level}% battery level")
+        return line, pcm
 
     async def describe(self):
         """The rows Home shows about this backend."""
