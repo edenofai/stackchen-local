@@ -12,7 +12,7 @@ A customized stack connects the factory **AI.AGENT** app on your M5Stack StackCh
 You’ll need a Mac, Python 3.13 or newer, `uv`, and native Opus. On a fresh checkout, copy the example environment file into `.env`.
 
 ```sh
-brew install uv opus
+brew install uv opus ffmpeg
 git clone https://github.com/edenofai/stackchen-local.git
 cd stackchen-local
 cp .env.example .env
@@ -77,6 +77,8 @@ uv run --locked --env-file .env stackchan
 
 StackChan’s personality, including the gestures above, is in `prompts/personality.md`. In local mode, **Voice by language** in the console picks the Kokoro voice for each language. [Personality](prompts/personality.md) · [Kokoro voice catalog](https://huggingface.co/mlx-community/Kokoro-82M-bf16/blob/main/VOICES.md)
 
+With the current Saga firmware, an awake **AI.AGENT** warns once at **20%, 10%, and 5%** as its battery drains. StackChan pulls a sad face and the bridge voices a fresh complaint with the measured charge. If it wakes at 8%, it gives one 8% warning and saves the last one for 5%. Plugging it in resets the warnings. StackChan waits for a gap in conversation and can request a line with the microphone closed. When the bridge is offline you still get the face, and StackChan keeps its usual sleep time. Edit **Low battery** on the console’s **Prompts** page to change the delivery.
+
 In local mode, `memory.sqlite` keeps conversation history per robot. Reconnect within five minutes to resume the conversation. After five minutes disconnected, the bridge starts a fresh conversation and retains the earlier history in SQLite.
 
 ## Chapter 5. Tune StackChan
@@ -87,7 +89,7 @@ The bridge serves a console that shows how StackChan is doing and edits its prom
 
   ![StackChan Home showing example robot status, bridge configuration, and log entries.](docs/screenshots/console-home.webp)
 
-- **Prompts** lets you edit **Personality** for both modes and **Spoken replies** and **Memory summary** for Local mode. You can also edit their Markdown files in `prompts/`. Saved edits apply from the next conversation. Under **Review**, select **Full system prompt** to open the read-only **System Prompt and Tools** preview. Select **Local** or **Realtime** and toggle **With web search** to inspect each setup. Tool instructions live in code. The bridge checks prompt files at startup and keeps the last valid text if an edit breaks a prompt while it’s running.
+- **Prompts** lets you edit **Personality** and **Low battery** for both modes and **Spoken replies** and **Memory summary** for Local mode. You can also edit their Markdown files in `prompts/`. Low-battery edits apply to the next reminder. Other edits apply from the next conversation. Under **Review**, select **Full system prompt** to open the read-only **System Prompt and Tools** preview. Select **Local** or **Realtime** and toggle **With web search** to inspect each setup. Tool instructions live in code. The bridge checks prompt files at startup and keeps the last valid text if an edit breaks a prompt while it’s running.
 
   ![StackChan console with the Personality editor open and the Full system prompt option under Review.](docs/screenshots/console-prompts.webp)
 

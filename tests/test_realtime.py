@@ -64,6 +64,25 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
+    async def test_realtime_battery_reminder_without_microphone(self):
+        async with asyncio.timeout(5):
+            request = asyncio.ensure_future(self.client.get("/xiaozhi/battery/20", headers={
+                "Device-Id": "robot", "Authorization": "Bearer robot-secret"}))
+            api = await self.connected.get()
+            event = await self.events.get()
+            self.assertEqual(event["type"], "response.create")
+            self.assertIn("20 percent", event["response"]["input"][0]["content"][0]["text"])
+            await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(480)).decode()})
+            await api.send_json({"type": "response.output_audio_transcript.done", "transcript": "Seventeen percent."})
+            await api.send_json({"type": "response.done", "response": {"status": "completed"}})
+            self.assertEqual(await self.events.get(), event)
+            await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(4800)).decode()})
+            await api.send_json({"type": "response.output_audio_transcript.done", "transcript": "Twenty percent."})
+            await api.send_json({"type": "response.done", "response": {"status": "completed"}})
+            response = await request
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"OpusHead", await response.read())
+
     async def test_bootstrap_and_auth(self):
         for method in ("get", "post"):
             response = await getattr(self.client, method)("/xiaozhi/ota/robot-secret")

@@ -10,6 +10,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
 from . import search
 from .audio import RATE
+from .battery import NUMBERS, correct_reading
 from .settings import settings
 from .status import row
 from .tools import Toolbox
@@ -28,6 +29,25 @@ def b64(data):
 PUSH_TO_TALK_TAIL = b64(bytes(RATE * 2 * (SILENCE_MS + 150) // 1000))  # silence past SILENCE_MS for cut-off turns
 
 
+async def recorded_line(api):
+    pcm, transcript = bytearray(), ""
+    async for msg in api:
+        if msg.type != WSMsgType.TEXT:
+            break
+        event = msg.json()
+        if event["type"] == "response.output_audio.delta":
+            pcm.extend(base64.b64decode(event["delta"]))
+        elif event["type"] == "response.output_audio_transcript.done":
+            transcript = event["transcript"]
+        elif event["type"] == "response.done":
+            if event["response"]["status"] == "completed" and pcm:
+                return transcript, bytes(pcm)
+            break
+        elif event["type"] == "error":
+            break
+    raise RuntimeError("Realtime did not finish the battery reminder")
+
+
 class Realtime:
     mic_rate = RATE
     visemes = False  # the API sends audio without phonemes, so the robot moves its mouth on its own
@@ -41,6 +61,24 @@ class Realtime:
 
     async def stop(self):
         pass
+
+    async def battery_speech(self, instructions, facts, level):
+        # A desk reminder can arrive without an open conversation. Use the configured Realtime voice.
+        async with ClientSession() as client:
+            async with client.ws_connect(self.api_url, params={"model": self.model},
+                                         headers={"Authorization": f"Bearer {self.key}"}) as api:
+                request = {"type": "response.create", "response": {
+                    "conversation": "none", "output_modalities": ["audio"], "instructions": instructions + (
+                        f"\nRecord both parts. First say exactly '{NUMBERS[level]} percent.' Then deliver the joke."),
+                    "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": facts}]}],
+                    "audio": {"output": {"voice": REALTIME.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
+                }}
+                for _ in range(2):
+                    await api.send_json(request)
+                    line, pcm = await recorded_line(api)
+                    if correct_reading(level, line):
+                        return line, pcm
+        raise ValueError("Realtime spoke the wrong battery percentage")
 
     async def describe(self):
         """The rows Home shows about this backend."""
@@ -61,6 +99,8 @@ class Conversation:
     def __init__(self, device, api, toolbox):
         self.device, self.api, self.toolbox = device, api, toolbox
         self.response_id = None
+        self.awaiting_reply = False
+        device.turn_busy = lambda: self.awaiting_reply or self.response_id is not None or not self.audio.empty()
         self.cancelled_id = None
         # Reply audio, played by its own task so that the API is read, and calls run, while StackChan talks.
         # Entries are (response_id, item_id, pcm, end), and an item_id of None ends the speech.
@@ -157,8 +197,10 @@ class Conversation:
             event = msg.json()
             kind = event["type"]
             if kind == "input_audio_buffer.speech_started":
+                self.awaiting_reply = True
                 self.device.note_activity()
             elif kind == "input_audio_buffer.committed":
+                self.awaiting_reply = True
                 self.device.note_activity()
                 self.toolbox.photo_taken = False
             elif kind == "response.created":
@@ -176,6 +218,7 @@ class Conversation:
                     answered = await self.call_tools(response["id"], calls)
                 self.response_id = None
                 if not answered:
+                    self.awaiting_reply = False
                     self.audio.put_nowait((response["id"], None, b"", False))
             elif kind == "error":
                 error = event["error"]

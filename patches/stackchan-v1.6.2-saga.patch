@@ -13,6 +13,139 @@ index d118f7e..b649564 100644
  target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
  target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
 
+diff --git a/firmware/main/hal/board/battery_warnings.h b/firmware/main/hal/board/battery_warnings.h
+new file mode 100644
+index 0000000..d98edc7
+--- /dev/null
++++ b/firmware/main/hal/board/battery_warnings.h
+@@ -0,0 +1,39 @@
++#pragma once
++
++#include <cstdint>
++
++namespace hal_bridge {
++
++struct ReminderPower {
++    int level;  // -1 when the board has no fresh reading
++    bool external_power;
++    bool sleeping;
++
++    int WarningStage() const
++    {
++        if (sleeping || external_power || level < 0 || level > 20) return 0;
++        if (level <= 5) return 3;
++        if (level <= 10) return 2;
++        return 1;
++    }
++};
++
++struct BatteryWarnings {
++    enum class Attempt { None, First, Retry };
++    int stage = 0;  // highest urgency attempted on this discharge
++    bool spoken = false;
++    int64_t retry_after_us = 0;
++
++    Attempt NextAttempt(int current_stage, int64_t now)
++    {
++        if (!current_stage || current_stage < stage) return Attempt::None;
++        bool first = current_stage > stage;
++        if (!first && (spoken || now < retry_after_us)) return Attempt::None;
++        stage = current_stage;
++        spoken = false;
++        retry_after_us = now + 60'000'000;  // back off if the bridge is unreachable
++        return first ? Attempt::First : Attempt::Retry;
++    }
++};
++
++}  // namespace hal_bridge
+diff --git a/firmware/main/hal/board/hal_bridge.h b/firmware/main/hal/board/hal_bridge.h
+index aab08f0..d49cbd4 100644
+--- a/firmware/main/hal/board/hal_bridge.h
++++ b/firmware/main/hal/board/hal_bridge.h
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #pragma once
++#include "battery_warnings.h"
+ #include "stackchan_camera.h"
+ #include <cstdint>
+ #include <lvgl.h>
+@@ -56,6 +57,7 @@ void set_xiaozhi_config(const XiaozhiConfig_t& config);
+ i2c_master_bus_handle_t board_get_i2c_bus();
+ StackChanCamera* board_get_camera();
+ int board_get_battery_level();
++ReminderPower board_get_reminder_power();
+ bool board_is_battery_charging();
+ void board_set_backlight_brightness(uint8_t brightness, bool permanent = false);
+ uint8_t board_get_backlight_brightness();
+diff --git a/firmware/main/hal/board/stackchan.cc b/firmware/main/hal/board/stackchan.cc
+index e4ab07a..2c72a97 100644
+--- a/firmware/main/hal/board/stackchan.cc
++++ b/firmware/main/hal/board/stackchan.cc
+@@ -363,6 +363,8 @@ private:
+     hal_bridge::XiaozhiConfig_t xiaozhi_config_;
+     std::mutex power_state_mutex_;
+     PowerState power_state_;
++    int64_t reminder_sample_us_ = 0;
++    bool reminder_sleeping_ = false;
+     bool last_power_save_enabled_             = false;
+     int64_t last_power_state_check_ms_        = 0;
+     int64_t last_power_error_log_ms_          = 0;
+@@ -398,6 +400,7 @@ private:
+ 
+         {
+             std::lock_guard<std::mutex> lock(power_state_mutex_);
++            reminder_sample_us_ = (status_err == ESP_OK && level_err == ESP_OK) ? esp_timer_get_time() : 0;
+             if (status_err == ESP_OK) {
+                 power_state_.has_external_power = has_external_power;
+                 power_state_.charging           = charging;
+@@ -460,10 +463,18 @@ private:
+ 
+         power_save_timer_ = new PowerSaveTimer(-1, seconds_to_sleep, seconds_to_shutdown);
+         power_save_timer_->OnEnterSleepMode([this]() {
++            {
++                std::lock_guard<std::mutex> lock(power_state_mutex_);
++                reminder_sleeping_ = true;
++            }
+             GetDisplay()->SetPowerSaveMode(true);
+             // GetBacklight()->SetBrightness(10);
+         });
+         power_save_timer_->OnExitSleepMode([this]() {
++            {
++                std::lock_guard<std::mutex> lock(power_state_mutex_);
++                reminder_sleeping_ = false;
++            }
+             GetDisplay()->SetPowerSaveMode(false);
+             GetBacklight()->RestoreBrightness();
+         });
+@@ -730,6 +741,15 @@ public:
+         return true;
+     }
+ 
++    hal_bridge::ReminderPower GetReminderPower()
++    {
++        std::lock_guard<std::mutex> lock(power_state_mutex_);
++        if (!reminder_sample_us_ || esp_timer_get_time() - reminder_sample_us_ > 2500000) {
++            return {-1, false, reminder_sleeping_};
++        }
++        return {power_state_.battery_level, power_state_.has_external_power, reminder_sleeping_};
++    }
++
+     virtual void SetPowerSaveLevel(PowerSaveLevel level) override
+     {
+         if (level != PowerSaveLevel::LOW_POWER) {
+@@ -765,6 +785,11 @@ StackChanCamera* hal_bridge::board_get_camera()
+     return camera;
+ }
+ 
++hal_bridge::ReminderPower hal_bridge::board_get_reminder_power()
++{
++    return static_cast<M5StackCoreS3Board&>(Board::GetInstance()).GetReminderPower();
++}
++
+ int hal_bridge::board_get_battery_level()
+ {
+     auto& board      = Board::GetInstance();
 diff --git a/firmware/main/hal/board/stackchan_camera.cc b/firmware/main/hal/board/stackchan_camera.cc
 index 4cd3497..7dd84b2 100644
 --- a/firmware/main/hal/board/stackchan_camera.cc
@@ -1463,26 +1596,51 @@ index f621c64..09ec61d 100644
 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..5a1eef5 100644
+index 1bad4f5..635a10c 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
  diff --git a/main/application.cc b/main/application.cc
 -index 31de205..50096d8 100644
-+index 31de205..51f59d7 100644
++index 31de205..24c9329 100644
  --- a/main/application.cc
  +++ b/main/application.cc
  @@ -1,4 +1,5 @@
-@@ -8,7 +8,7 @@ index 31de205..50096d8 100644
+@@ -8,7 +8,32 @@ index 31de205..50096d8 100644
   #include "assets.h"
   #include "assets/lang_config.h"
   #include "audio_codec.h"
 -@@ -442,6 +443,7 @@ void Application::CheckAssetsVersion() {
-+@@ -442,12 +443,13 @@ void Application::CheckAssetsVersion() {
++@@ -18,6 +19,8 @@
++ #include <cJSON.h>
++ #include <cstring>
++ #include <limits>
+++#include <future>
+++#include <hal/board/hal_bridge.h>
++ 
++ #define TAG "Application"
++ 
++@@ -257,6 +260,7 @@ void Application::Run() {
++ 
++         if (bits & MAIN_EVENT_VAD_CHANGE) {
++             if (GetDeviceState() == kDeviceStateListening) {
+++                last_voice_us_ = esp_timer_get_time();
++                 auto led = Board::GetInstance().GetLed();
++                 led->OnStateChanged();
++             }
++@@ -275,6 +279,7 @@ void Application::Run() {
++             clock_ticks_++;
++             auto display = Board::GetInstance().GetDisplay();
++             display->UpdateStatusBar();
+++            CheckBatteryReminder();
++ 
++             // Print debug info every 10 seconds
++             if (clock_ticks_ % 10 == 0) {
++@@ -442,12 +447,13 @@ void Application::CheckAssetsVersion() {
   void Application::CheckNewVersion() {
       const int MAX_RETRY = 10;
       int retry_count = 0;
-@@ -16,9 +16,35 @@ index 31de205..50096d8 100644
+@@ -16,9 +41,35 @@ index 31de205..50096d8 100644
       int retry_delay = 10;  // Initial retry delay in seconds
   
       auto& board = Board::GetInstance();
@@ -1491,11 +1649,11 @@ index 1bad4f5..5a1eef5 100644
 +         auto display = board.GetDisplay();
 +-        display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
 ++        display->SetStatus(Lang::Strings::CONNECTING);
-+
++ 
 +         auto check = ota_->CheckVersion();
 +         if (!check) {
-+@@ -468,7 +470,7 @@ void Application::CheckNewVersion() {
-+
++@@ -468,7 +474,7 @@ void Application::CheckNewVersion() {
++ 
 +             char buffer[320];
 +             int alert_message_length =
 +-                snprintf(buffer, sizeof(buffer), Lang::Strings::CHECK_NEW_VERSION_FAILED,
@@ -1503,9 +1661,9 @@ index 1bad4f5..5a1eef5 100644
 +                          retry_delay, error_message);
 +             if (alert_message_length < 0 ||
 +                 alert_message_length >= static_cast<int>(sizeof(buffer))) {
-+@@ -491,23 +493,23 @@ void Application::CheckNewVersion() {
++@@ -491,23 +497,23 @@ void Application::CheckNewVersion() {
 +         retry_delay = 10;  // Reset retry delay
-+
++ 
 +         if (ota_->HasNewVersion()) {
 +-            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
 +-                return;  // This line will never be reached after reboot
@@ -1520,34 +1678,248 @@ index 1bad4f5..5a1eef5 100644
           ota_->MarkCurrentVersionValid();
  -        if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
  +        if (ota_->RequiresAppBinding()) {
-@@ -39,7 +65,7 @@ index 31de205..50096d8 100644
+@@ -39,7 +90,25 @@ index 31de205..50096d8 100644
           }
   
           // This will block the loop until the activation is done or timeout
 -@@ -725,30 +730,6 @@ void Application::InitializeProtocol() {
-+@@ -725,30 +727,6 @@ void Application::InitializeProtocol() {
++@@ -570,6 +576,7 @@ void Application::InitializeProtocol() {
++     protocol_->OnAudioChannelClosed([this, &board]() {
++         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
++         Schedule([this]() {
+++            if (battery_request_id_) EndBatteryReminder(false);
++             auto display = Board::GetInstance().GetDisplay();
++             display->SetChatMessage("system", "");
++             SetDeviceState(kDeviceStateIdle);
++@@ -623,6 +630,9 @@ void Application::InitializeProtocol() {
++             }
++             if (strcmp(state->valuestring, "start") == 0) {
++                 Schedule([this]() {
+++                    if (battery_request_id_) {
+++                        EndBatteryReminder(true);
+++                    }
++                     aborted_ = false;
++                     SetDeviceState(kDeviceStateSpeaking);
++                 });
++@@ -725,30 +735,6 @@ void Application::InitializeProtocol() {
       protocol_->Start();
   }
   
-@@ -70,7 +96,7 @@ index 31de205..50096d8 100644
+@@ -70,7 +139,7 @@ index 31de205..50096d8 100644
   void Application::Alert(const char* status, const char* message, const char* emotion,
                           const std::string_view& sound) {
       ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
 -@@ -833,6 +814,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
-+@@ -833,6 +811,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
++@@ -833,6 +819,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
           if (!protocol_->OpenAudioChannel()) {
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error)
-@@ -78,7 +104,7 @@ index 31de205..50096d8 100644
+@@ -78,7 +147,7 @@ index 31de205..50096d8 100644
               SetDeviceState(kDeviceStateIdle);
               return;
           }
 -@@ -970,6 +952,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
-+@@ -970,6 +949,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
++@@ -970,6 +957,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -98,8 +124,68 @@ index f2b9a00..68f01d1 100644
+@@ -86,11 +155,193 @@ index 31de205..50096d8 100644
+              SetDeviceState(kDeviceStateIdle);
+              return;
+          }
++@@ -1014,7 +1002,7 @@ void Application::HandleStateChangedEvent() {
++                 display->SetStatus(Lang::Strings::STANDBY);
++                 display->ClearChatMessages();  // Clear messages first
++                 display->SetEmotion(
++-                    "neutral");  // Then set emotion (wechat mode checks child count)
+++                    hal_bridge::board_get_reminder_power().sleeping ? "sleepy" : "neutral");
++             }
++             audio_service_.EnableVoiceProcessing(false);
++             audio_service_.EnableWakeWordDetection(true);
++@@ -1025,6 +1013,7 @@ void Application::HandleStateChangedEvent() {
++             display->SetChatMessage("system", "");
++             break;
++         case kDeviceStateListening:
+++            last_voice_us_ = esp_timer_get_time();
++             display->SetStatus(Lang::Strings::LISTENING);
++             display->SetEmotion("neutral");
++ 
++@@ -1055,6 +1044,7 @@ void Application::HandleStateChangedEvent() {
++             break;
++         case kDeviceStateNotifying:
++             display->SetStatus(Lang::Strings::SPEAKING);
+++            if (battery_request_id_) display->SetEmotion("sad");
++             audio_service_.EnableVoiceProcessing(false);
++             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
++             break;
++@@ -1098,6 +1088,96 @@ void Application::ConfigureWakeWordForListening() {
++ #endif
++ }
++ 
+++bool Application::BatteryGap() {
+++    const auto state = GetDeviceState();
+++    if (!audio_service_.IsPlaybackIdle()) return false;
+++    return state == kDeviceStateIdle ||
+++        (state == kDeviceStateListening && listening_mode_ != kListeningModeManualStop &&
+++         !IsVoiceDetected() && esp_timer_get_time() - last_voice_us_ >= 3000000);
+++}
+++
+++void Application::CheckBatteryReminder() {
+++    const auto now = esp_timer_get_time();
+++    const auto power = hal_bridge::board_get_reminder_power();
+++    const int stage = power.WarningStage();
+++    auto display = Board::GetInstance().GetDisplay();
+++    if (battery_face_until_us_ && GetDeviceState() != kDeviceStateIdle) battery_face_until_us_ = 0;
+++    if (battery_face_until_us_ && (now >= battery_face_until_us_ || !stage)) {
+++        if (!power.sleeping) display->SetEmotion("neutral");
+++        battery_face_until_us_ = 0;
+++    }
+++    if (power.external_power) battery_warnings_ = {};
+++    if (battery_request_id_ && (!stage || (!battery_warnings_.spoken && stage != battery_warnings_.stage))) {
+++        EndBatteryReminder(true);
+++    }
+++    if (!stage || battery_request_id_ || notify_player_.IsBusy() || !BatteryGap()) return;
+++
+++    using Attempt = hal_bridge::BatteryWarnings::Attempt;
+++    auto attempt = battery_warnings_.NextAttempt(stage, now);
+++    if (attempt == Attempt::None) return;
+++    Settings settings("websocket", false);
+++    auto url = settings.GetString("url");
+++    auto token = settings.GetString("token");
+++    if (attempt == Attempt::First && GetDeviceState() == kDeviceStateIdle) {
+++        display->SetEmotion("sad");
+++        battery_face_until_us_ = now + 4000000;
+++    }
+++    if (!url.ends_with("/xiaozhi/ws") || token.empty()) return;
+++    if (url.starts_with("wss://")) url.replace(0, 3, "https");
+++    else if (url.starts_with("ws://")) url.replace(0, 2, "http");
+++    else return;
+++    url.replace(url.size() - 2, 2, "battery/" + std::to_string(power.level));
+++    if (!token.starts_with("Bearer ")) token = "Bearer " + token;
+++    if (++notification_playback_id_ == 0) ++notification_playback_id_;
+++    battery_request_id_ = notification_playback_id_;
+++    bool started = notify_player_.Start(std::move(url), {}, battery_request_id_, {},
+++        [this](uint32_t id, bool success) {
+++            Schedule([this, id, success]() {
+++                if (id != battery_request_id_) return;
+++                if (!success) battery_warnings_.spoken = false;
+++                EndBatteryReminder(true);
+++            });
+++        },
+++        [this](uint32_t id, int status) {
+++            // The HTTP worker stays off the voice loop while the bridge thinks and synthesizes.
+++            auto grant = std::make_shared<std::promise<bool>>();
+++            auto result = grant->get_future();
+++            Schedule([this, id, status, grant]() { grant->set_value(BeginBatteryPlayback(id, status)); });
+++            return result.get();
+++        }, std::move(token));
+++    if (!started) battery_request_id_ = 0;
+++}
+++
+++bool Application::BeginBatteryPlayback(uint32_t id, int status) {
+++    if (id != battery_request_id_) return false;
+++    if (hal_bridge::board_get_reminder_power().WarningStage() != battery_warnings_.stage) return false;
+++    if (status == 409 || !BatteryGap()) {
+++        battery_warnings_.retry_after_us = esp_timer_get_time() + 5000000;
+++        return false;
+++    }
+++    if (status != 200) return false;
+++    battery_resume_listening_ = GetDeviceState() == kDeviceStateListening;
+++    battery_playing_from_idle_.store(!battery_resume_listening_);
+++    if (!SetDeviceState(kDeviceStateNotifying)) return false;
+++    audio_service_.EnableVoiceProcessing(false);
+++    audio_service_.ResetDecoder();
+++    battery_face_until_us_ = 0;
+++    battery_warnings_.spoken = true;
+++    return true;
+++}
+++
+++void Application::EndBatteryReminder(bool resume) {
+++    battery_request_id_ = 0;
+++    notify_player_.Stop();
+++    if (GetDeviceState() == kDeviceStateNotifying) {
+++        audio_service_.ResetDecoder();
+++        SetDeviceState(resume && battery_resume_listening_ && protocol_ && protocol_->IsAudioChannelOpened()
+++                           ? kDeviceStateListening : kDeviceStateIdle);
+++    }
+++    battery_playing_from_idle_.store(false);
+++    battery_resume_listening_ = false;
+++}
+++
++ void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
++     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
++         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
++@@ -1145,6 +1225,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
++ }
++ 
++ void Application::StopNotification() {
+++    if (battery_request_id_) {
+++        EndBatteryReminder(false);
+++        return;
+++    }
++     notify_player_.Stop();
++     audio_service_.ResetDecoder();
++     auto& board = Board::GetInstance();
++@@ -1298,6 +1382,8 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
++ }
++ 
++ bool Application::CanEnterSleepMode() {
+++    // An unsolicited reminder must not restart the idle countdown.
+++    if (GetDeviceState() == kDeviceStateNotifying && battery_playing_from_idle_.load()) return true;
++     if (GetDeviceState() != kDeviceStateIdle) {
++         return false;
++     }
+ diff --git a/main/application.h b/main/application.h
+-index f2b9a00..68f01d1 100644
++index f2b9a00..33eb3f2 100644
+ --- a/main/application.h
+ +++ b/main/application.h
+-@@ -180,7 +180,6 @@ private:
++@@ -12,6 +12,7 @@
++ #include <memory>
++ #include <functional>
++ #include <cstdint>
+++#include <atomic>
++ #include <vector>
++ 
++ #include "protocol.h"
++@@ -20,6 +21,7 @@
++ #include "device_state.h"
++ #include "device_state_machine.h"
++ #include "notify/notify_player.h"
+++#include <hal/board/battery_warnings.h>
++ 
++ // Main event bits
++ #define MAIN_EVENT_SCHEDULE             (1 << 0)
++@@ -142,6 +144,12 @@ private:
++     AudioService audio_service_;
++     NotifyPlayer notify_player_;
++     uint32_t notification_playback_id_ = 0;
+++    uint32_t battery_request_id_ = 0;
+++    hal_bridge::BatteryWarnings battery_warnings_;
+++    int64_t battery_face_until_us_ = 0;
+++    int64_t last_voice_us_ = 0;
+++    bool battery_resume_listening_ = false;
+++    std::atomic_bool battery_playing_from_idle_{false};  // also read by the power-save timer
++     std::unique_ptr<Ota> ota_;
++ 
++     std::function<void(const std::string&)> mcp_broadcast_callback_;
++@@ -171,6 +179,10 @@ private:
++     void ConfigureWakeWordForListening();
++     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
++     void StopNotification();
+++    bool BatteryGap();
+++    void CheckBatteryReminder();
+++    bool BeginBatteryPlayback(uint32_t id, int status);
+++    void EndBatteryReminder(bool resume);
++     void HandleNotificationFinished(uint32_t playback_id, bool success);
++ 
++     // Activation task (runs in background)
++@@ -180,7 +192,6 @@ private:
+      void CheckAssetsVersion();
+      void CheckNewVersion();
+      void InitializeProtocol();
+@@ -98,8 +349,68 @@ index f2b9a00..68f01d1 100644
       void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
@@ -1617,7 +1989,7 @@ index 1bad4f5..5a1eef5 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +196,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +421,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -1669,7 +2041,7 @@ index 1bad4f5..5a1eef5 100644
           return false;
       }
   
-@@ -151,7 +239,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +464,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -1678,7 +2050,7 @@ index 1bad4f5..5a1eef5 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +248,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +473,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -1687,7 +2059,7 @@ index 1bad4f5..5a1eef5 100644
           }
       }
   
-@@ -170,9 +258,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +483,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -1722,7 +2094,7 @@ index 1bad4f5..5a1eef5 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +290,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +515,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -1740,7 +2112,7 @@ index 1bad4f5..5a1eef5 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +315,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +540,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -1775,7 +2147,7 @@ index 1bad4f5..5a1eef5 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +353,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +578,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -1904,7 +2276,7 @@ index 1bad4f5..5a1eef5 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +406,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +631,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -1976,7 +2348,7 @@ index 1bad4f5..5a1eef5 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +485,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +710,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -1985,7 +2357,7 @@ index 1bad4f5..5a1eef5 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +502,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +727,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
@@ -2030,7 +2402,7 @@ index 1bad4f5..5a1eef5 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +543,14 @@ index f36d26a..0f3f383 100644
+@@ -402,6 +768,14 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -2045,7 +2417,134 @@ index 1bad4f5..5a1eef5 100644
  diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
  index 9d1ff25..a94807f 100644
  --- a/main/boards/common/i2c_device.cc
-@@ -598,3 +747,137 @@ index eda3fd7..ce17ee5 100644
+@@ -538,6 +912,126 @@ index 4b034b4..1028e73 100644
+      virtual ~CoreS3AudioCodec();
+  
+      virtual void SetOutputVolume(int volume) override;
++diff --git a/main/device_state_machine.cc b/main/device_state_machine.cc
++index d81ed19..fa34389 100644
++--- a/main/device_state_machine.cc
+++++ b/main/device_state_machine.cc
++@@ -85,8 +85,8 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
++                    to == kDeviceStateListening;
++ 
++         case kDeviceStateListening:
++-            // Can go to speaking or idle
++-            return to == kDeviceStateSpeaking ||
+++            // A prepared battery notification can take a quiet gap.
+++            return to == kDeviceStateSpeaking || to == kDeviceStateNotifying ||
++                    to == kDeviceStateIdle;
++ 
++         case kDeviceStateSpeaking:
++@@ -95,7 +95,7 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
++                    to == kDeviceStateIdle;
++ 
++         case kDeviceStateNotifying:
++-            return to == kDeviceStateIdle;
+++            return to == kDeviceStateIdle || to == kDeviceStateListening;
++ 
++         case kDeviceStateFatalError:
++             // Cannot transition out of fatal error
++diff --git a/main/notify/notify_player.cc b/main/notify/notify_player.cc
++index 312bc96..1803d5f 100644
++--- a/main/notify/notify_player.cc
+++++ b/main/notify/notify_player.cc
++@@ -9,6 +9,7 @@
++ 
++ #include "board.h"
++ #include "http.h"
+++#include "system_info.h"
++ #include "ogg_demuxer.h"
++ 
++ namespace {
++@@ -29,7 +30,7 @@ NotifyPlayer::~NotifyPlayer() { Stop(); }
++ 
++ bool NotifyPlayer::Start(std::string audio_url, std::vector<NotifySubtitle> subtitles,
++                          uint32_t playback_id, SubtitleCallback subtitle_callback,
++-                         FinishedCallback finished_callback) {
+++                         FinishedCallback finished_callback, ReadyCallback ready, std::string bearer) {
++     if (playback_id == 0 || !IsSupportedUrl(audio_url)) {
++         return false;
++     }
++@@ -45,6 +46,8 @@ bool NotifyPlayer::Start(std::string audio_url, std::vector<NotifySubtitle> subt
++             return false;
++         }
++         audio_url_ = std::move(audio_url);
+++        ready_ = std::move(ready);
+++        bearer_ = std::move(bearer);
++         subtitles_ = std::move(subtitles);
++         displayed_text_.clear();
++         subtitle_callback_ = std::move(subtitle_callback);
++@@ -172,24 +175,32 @@ void NotifyPlayer::WorkerEntry(void* arg) {
++ }
++ 
++ void NotifyPlayer::WorkerTask() {
++-    std::string audio_url;
+++    std::string audio_url, bearer;
+++    ReadyCallback ready;
++     uint32_t playback_id = 0;
++     {
++         std::lock_guard<std::mutex> lock(mutex_);
++         audio_url = audio_url_;
+++        bearer = std::move(bearer_);
+++        ready = std::move(ready_);
++         playback_id = playback_id_;
++     }
++ 
++     bool success = false;
++     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
++     if (http) {
++-        http->SetTimeout(kHttpTimeoutMs);
+++        http->SetTimeout(ready ? 50000 : kHttpTimeoutMs);
+++        if (ready) {
+++            http->SetHeader("Authorization", bearer);
+++            http->SetHeader("Device-Id", SystemInfo::GetMacAddress());
+++        }
++         http->SetHeader("Accept", "audio/ogg, application/ogg");
++         http->SetHeader("Accept-Encoding", "identity");
++         auto opened = http->Open("GET", audio_url);
++         if (opened) {
++             auto status = http->GetStatusCode();
++-            if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
+++            const bool granted = status && !IsCancelled(playback_id) && (!ready || ready(playback_id, *status));
+++            if (granted && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
++                 auto demuxer = std::make_unique<OggDemuxer>();
++                 uint32_t media_position_ms = 0;
++                 bool packet_error = false;
++diff --git a/main/notify/notify_player.h b/main/notify/notify_player.h
++index eaf2796..bed5487 100644
++--- a/main/notify/notify_player.h
+++++ b/main/notify/notify_player.h
++@@ -22,11 +22,15 @@ public:
++     using SubtitleCallback = std::function<void(uint32_t playback_id, const std::string& text)>;
++     using FinishedCallback = std::function<void(uint32_t playback_id, bool success)>;
++ 
+++    // A generated reminder waits for the main task to grant the speaker after the HTTP reply arrives.
+++    using ReadyCallback = std::function<bool(uint32_t playback_id, int http_status)>;
+++
++     explicit NotifyPlayer(AudioService& audio_service);
++     ~NotifyPlayer();
++ 
++     bool Start(std::string audio_url, std::vector<NotifySubtitle> subtitles, uint32_t playback_id,
++-               SubtitleCallback subtitle_callback, FinishedCallback finished_callback);
+++               SubtitleCallback subtitle_callback, FinishedCallback finished_callback, ReadyCallback ready = {},
+++               std::string bearer = {});
++     void Stop();
++     void OnPlaybackProgress(uint32_t playback_id, uint32_t media_position_ms);
++     void OnPlaybackDrained();
++@@ -41,6 +45,8 @@ private:
++     std::string displayed_text_;
++     SubtitleCallback subtitle_callback_;
++     FinishedCallback finished_callback_;
+++    ReadyCallback ready_;
+++    std::string bearer_;
++     TaskHandle_t task_handle_ = nullptr;
++     uint32_t playback_id_ = 0;
++     uint32_t last_playback_position_ms_ = 0;
+ diff --git a/main/ota.cc b/main/ota.cc
+ index 124d333..5d0c002 100644
+ --- a/main/ota.cc
+@@ -598,3 +1092,137 @@ index eda3fd7..ce17ee5 100644
       bool has_serial_number_ = false;
       bool has_activation_challenge_ = false;
       std::string current_version_;
@@ -2196,18 +2695,23 @@ index e0b4d51..99393fa 100644
  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
  CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 diff --git a/firmware/tests/CMakeLists.txt b/firmware/tests/CMakeLists.txt
-index df2ecb5..d2f3c3a 100644
+index df2ecb5..94a39eb 100644
 --- a/firmware/tests/CMakeLists.txt
 +++ b/firmware/tests/CMakeLists.txt
-@@ -16,3 +16,22 @@ target_include_directories(motion_math_test PRIVATE
+@@ -16,3 +16,27 @@ target_include_directories(motion_math_test PRIVATE
  target_compile_features(motion_math_test PRIVATE cxx_std_17)
-
+ 
  add_test(NAME motion_math_test COMMAND $<TARGET_FILE:motion_math_test>)
 +
 +add_executable(lipsync_test lipsync_test.cpp ../main/stackchan/lipsync/face.cpp)
 +target_include_directories(lipsync_test PRIVATE ../main)
 +target_compile_features(lipsync_test PRIVATE cxx_std_17)
 +add_test(NAME lipsync_test COMMAND lipsync_test)
++
++add_executable(battery_warnings_test battery_warnings_test.cpp)
++target_include_directories(battery_warnings_test PRIVATE ../main)
++target_compile_features(battery_warnings_test PRIVATE cxx_std_17)
++add_test(NAME battery_warnings_test COMMAND battery_warnings_test)
 +
 +# The servo tests use the same animation library as the device (installed by fetch_repos.py).
 +if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../components/smooth_ui_toolkit/CMakeLists.txt")
@@ -2222,6 +2726,62 @@ index df2ecb5..d2f3c3a 100644
 +    target_link_libraries(head_gesture_test PRIVATE smooth_ui_toolkit Threads::Threads)
 +    add_test(NAME head_gesture_test COMMAND head_gesture_test)
 +endif()
+diff --git a/firmware/tests/battery_warnings_test.cpp b/firmware/tests/battery_warnings_test.cpp
+new file mode 100644
+index 0000000..808842e
+--- /dev/null
++++ b/firmware/tests/battery_warnings_test.cpp
+@@ -0,0 +1,50 @@
++#include <cstdlib>
++#include <iostream>
++#include "hal/board/battery_warnings.h"
++
++using hal_bridge::BatteryWarnings;
++using hal_bridge::ReminderPower;
++using Attempt = BatteryWarnings::Attempt;
++
++int main()
++{
++    BatteryWarnings warnings;
++    int64_t now = 0;
++    auto check = [&](ReminderPower power, Attempt expected) {
++        if (power.external_power) warnings = {};
++        if (warnings.NextAttempt(power.WarningStage(), now) != expected) {
++            std::cerr << "Unexpected battery warning at " << power.level << "%, time " << now << '\n';
++            std::exit(1);
++        }
++    };
++    auto battery = [&](int level, Attempt expected) { check({level, false, false}, expected); };
++
++    battery(21, Attempt::None);
++    battery(20, Attempt::First);
++    warnings.spoken = true;
++    now += 600'000'000;
++    battery(20, Attempt::None);
++    battery(21, Attempt::None);
++    battery(19, Attempt::None);
++    battery(11, Attempt::None);
++    battery(10, Attempt::First);
++    warnings.spoken = true;
++    battery(6, Attempt::None);
++    battery(5, Attempt::First);
++    warnings.spoken = true;
++    battery(0, Attempt::None);
++    battery(9, Attempt::None);
++    battery(-1, Attempt::None);
++    check({5, false, true}, Attempt::None);
++    battery(5, Attempt::None);
++
++    check({8, true, true}, Attempt::None);  // plugged in while asleep
++    battery(8, Attempt::First);             // skip the 20% warning
++    battery(8, Attempt::None);
++    now += 60'000'000;
++    battery(7, Attempt::Retry);             // voice was unavailable
++    battery(4, Attempt::First);             // a lower threshold bypasses the retry delay
++    warnings.spoken = true;
++    now += 600'000'000;
++    battery(4, Attempt::None);
++}
 diff --git a/firmware/tests/head_gesture_test.cpp b/firmware/tests/head_gesture_test.cpp
 new file mode 100644
 index 0000000..484fc6e

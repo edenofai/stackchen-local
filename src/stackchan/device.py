@@ -39,6 +39,7 @@ class Device:
         self.discovered = asyncio.Event()  # set once discover() is done, whatever it found
         self.listening = False
         self.speaking = False
+        self.turn_busy = lambda: False  # the backend knows about speech detection and unfinished replies
         self.sent_samples = 0
         self._request_id = 0
         self._pending = {}

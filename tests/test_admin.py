@@ -103,7 +103,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         status, body, _ = await self.api("GET", "/admin/api/prompts")
         self.assertEqual(status, 200)
         catalog = {entry["name"]: entry for entry in body["prompts"]}
-        self.assertEqual(list(catalog), ["personality", "system/spoken", "local/memory-summary"])
+        self.assertEqual(list(catalog), ["personality", "system/spoken", "local/memory-summary", "system/low-battery"])
         personality = catalog["personality"]
         self.assertEqual((personality["text"], personality["file"]), ("Test prompt", "personality.md"))
 

@@ -16,6 +16,7 @@ import opuslib_next as opus
 
 from stackchan import agent, lmstudio, tools, visemes
 from stackchan.audio import FRAME_BYTES, RATE, SAMPLES
+from stackchan.battery import meter_line
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
@@ -78,6 +79,10 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             reply = self.replies.pop(0)
             if isinstance(reply, int):  # an HTTP error, as when no model is loaded
                 return web.json_response({"error": {"message": "No models loaded"}}, status=reply)
+            if isinstance(reply, str):
+                return web.json_response({"id": "battery", "model": "test-model", "object": "chat.completion",
+                                          "created": 1, "choices": [{"index": 0, "finish_reason": "stop",
+                                          "message": {"role": "assistant", "content": reply}}]})
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await response.prepare(request)
             for chunk in reply:
@@ -98,6 +103,58 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.client = TestClient(TestServer(make_app("robot-secret", self.backend)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
+
+    async def test_battery_reminder_without_voice_session(self):
+        self.assertEqual(meter_line(0, "Twenty percent. Nice thumbs."), "Zero percent. Plug me in. Nice thumbs.")
+        headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
+        self.assertEqual((await self.client.get("/xiaozhi/battery/19")).status, 401)
+        for level in ("21", "-1", "unknown"):
+            self.assertEqual((await self.client.get("/xiaozhi/battery/" + level, headers=headers)).status, 400)
+        for robot, level, line, previous in [("robot-1", 20, "First joke.", "(first reminder)"),
+                                             ("robot-1", 10, "New joke.", "First joke."),
+                                             ("robot-1", 5, "Final joke.", "New joke."),
+                                             ("robot-2", 8, "Already low.", "(first reminder)"),
+                                             ("robot-2", 0, "Last call.", "Already low.")]:
+            headers["Device-Id"] = robot
+            self.replies.append(line)
+            response = await self.client.get(f"/xiaozhi/battery/{level}", headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, "audio/ogg")
+            audio = await response.read()
+            self.assertTrue(audio.startswith(b"OggS"))
+            self.assertIn(b"OpusHead", audio)
+            self.assertEqual(self.speech.spoken[-1], (meter_line(level, line), "english"))
+            facts = self.requests[-1]["messages"][-1]["content"]
+            self.assertIn(str(level), facts)
+            self.assertIn(previous, facts)
+        async with self.backend.memory.conn.execute("SELECT COUNT(*) FROM robots") as rows:
+            self.assertEqual(await rows.fetchone(), (0,))
+
+    async def test_battery_reminder_defers_to_new_conversation(self):
+        device, _ = await self.connect([])
+        headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
+        response = await self.client.get("/xiaozhi/battery/19", headers=headers)
+        self.assertEqual(response.status, 409)
+        self.assertFalse(self.requests)
+        await device.close()
+
+    async def test_battery_request_in_flight_yields_to_conversation(self):
+        headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def generate(*args):
+            started.set()
+            await finish.wait()
+            return "Nineteen percent. Plug me in.", bytes(FRAME_BYTES)
+
+        with mock.patch.object(self.backend, "battery_speech", generate):
+            pending = asyncio.ensure_future(self.client.get("/xiaozhi/battery/19", headers=headers))
+            await asyncio.wait_for(started.wait(), timeout=3)
+            self.assertEqual((await self.client.get("/xiaozhi/battery/19", headers=headers)).status, 409)
+            device, _ = await self.connect([])
+            finish.set()
+            self.assertEqual((await pending).status, 409)
+            await device.close()
 
     async def connect(self, tools, device_id="robot-1", **features):
         device = await self.client.ws_connect("/xiaozhi/ws", headers={

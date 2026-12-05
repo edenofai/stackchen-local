@@ -9,6 +9,18 @@ URL = "http://127.0.0.1:1234"
 COPY = re.compile(r":\d+$")  # a further loaded copy of a model, as in qwen/qwen3.6-35b-a3b:2
 
 
+async def battery_line(url, model, reasoning, instructions, facts):
+    """A short spoken aside, sent directly to the local model without conversation history or tools."""
+    async with ClientSession() as http:
+        async with http.post(f"{url}/v1/chat/completions", json={
+            "model": model, "reasoning_effort": reasoning,
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": facts}],
+        }) as response:
+            response.raise_for_status()
+            result = await response.json()
+    return result["choices"][0]["message"]["content"].strip()
+
+
 async def models(url=URL, timeout=5):
     """LM Studio's chat models, embeddings left out, as [{"id", "loaded", "vision", "tools"}].
 

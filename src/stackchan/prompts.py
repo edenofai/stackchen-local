@@ -26,6 +26,8 @@ REGISTRY = {prompt.name: prompt for prompt in [
     Prompt("local/memory-summary", "Memory summary", LOCAL,
            "Rewrites older turns as a summary once a conversation grows long. {messages} is replaced by the "
            "turns to summarize.", ("messages",)),
+    Prompt("system/low-battery", "Low battery", BOTH,
+           "The spoken complaint when StackChan needs charging. Gets the battery percentage and previous line."),
 ]}
 
 

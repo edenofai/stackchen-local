@@ -424,8 +424,7 @@ function renderPrompts() {
     h("h3", {}, "Review"),
     h("ul", {}, item(PREVIEW, "Full system prompt")));
   put(app,
-    pageHead("Prompts", "Customize StackChan’s personality, spoken replies, and memory summary. Saved edits apply "
-      + "from the next conversation.", "wide"),
+    pageHead("Prompts", "Edit StackChan’s personality, battery reminders, spoken replies, and memory summary.", "wide"),
     h("div", { class: "split" }, side, h("section", { class: "card pane", id: "pane", "aria-live": "polite" })));
   renderPane();
 }
@@ -511,7 +510,8 @@ async function savePrompt(name, { overwrite = false } = {}) {
       dropDraft(name);
       if (state.selected === name && showing("prompts")) {
         renderPane();  // the bar keeps this until the next edit
-        document.getElementById("prompt-state").textContent = "Saved · StackChan uses it from the next conversation";
+        document.getElementById("prompt-state").textContent = name === "system/low-battery"
+          ? "Saved · StackChan uses it for the next reminder" : "Saved · StackChan uses it from the next conversation";
       } else refreshSide();
     } else if (result.status === 400) {
       say(notice("error", "Not saved:", { items: (result.data.errors || []).map((e) => e.message) }));

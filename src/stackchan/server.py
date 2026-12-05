@@ -7,6 +7,8 @@ import logging
 from aiohttp import ClientError, WSMsgType, web
 from yarl import URL
 
+from .audio import notification_ogg
+from .battery import PREMISES
 from .device import Device
 from .status import Robots, announce
 
@@ -16,6 +18,50 @@ def make_app(token, backend, admin=None):
     session(device) and describe(). admin adds /admin."""
     cameras = {}
     robots = Robots()
+    active = {}
+    previous_complaints = {}
+    preparing = set()
+
+    def authorized(request):
+        return hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode())
+
+    async def battery(request):
+        if not authorized(request):
+            raise web.HTTPUnauthorized()
+        robot = request.headers.get("Device-Id")
+        level = request.match_info["level"]
+        if not robot or not level.isascii() or not level.isdigit() or len(level) > 2 or int(level) > 20:
+            raise web.HTTPBadRequest()
+        device = active.get(robot)
+
+        def busy():
+            return device and (device.speaking or device.goodbye or device.turn_busy()
+                               or asyncio.get_running_loop().time() - device.active_at < 3)
+
+        if robot in preparing or busy():
+            raise web.HTTPConflict()
+        preparing.add(robot)
+        activity = device.active_at if device else None
+        try:
+            backend.prompts.reload()
+            delivery, previous = previous_complaints.get(robot, (0, "(first reminder)"))
+            facts = (f"Previous line to retire: {previous}\nBattery: {int(level)} percent.\n"
+                     f"New premise: {PREMISES[delivery]}")
+            async with asyncio.timeout(45):
+                line, pcm = await backend.battery_speech(backend.prompts["system/low-battery"], facts, int(level))
+                audio = await asyncio.to_thread(notification_ogg, pcm)
+            if active.get(robot) is not device or busy() or (device and device.active_at != activity):
+                raise web.HTTPConflict()
+            previous_complaints[robot] = ((delivery + 1) % len(PREMISES), line)
+            logging.info("Battery reminder at %s%%: %s", level, line)
+            return web.Response(body=audio, content_type="audio/ogg", headers={"Cache-Control": "no-store"})
+        except web.HTTPException:
+            raise
+        except Exception:
+            logging.exception("Could not prepare battery reminder")
+            raise web.HTTPServiceUnavailable() from None
+        finally:
+            preparing.discard(robot)
 
     async def bootstrap(request):
         if not hmac.compare_digest(request.match_info["token"].encode(), token.encode()):
@@ -25,8 +71,7 @@ def make_app(token, backend, admin=None):
         }})
 
     async def connect(request):
-        auth = request.headers.get("Authorization", "")
-        if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+        if not authorized(request):
             raise web.HTTPUnauthorized()
         ws = web.WebSocketResponse(max_msg_size=1024 * 1024)
         await ws.prepare(request)
@@ -46,6 +91,7 @@ def make_app(token, backend, admin=None):
             device = Device(ws, hello, str(vision_url), backend.mic_rate, request.headers.get("Device-Id"),
                             backend.visemes)
             cameras[device.session_id] = device.camera
+            active[device.id] = device
             robots.connected(device)
             await device.hello()
             # Hanging up closes the socket, which ends the backend session. The watcher reads battery and Wi-Fi.
@@ -62,6 +108,8 @@ def make_app(token, backend, admin=None):
             if device is not None:
                 cameras.pop(device.session_id, None)
                 robots.left(device)
+                if active.get(device.id) is device:
+                    del active[device.id]
             await ws.close()
         return ws
 
@@ -97,6 +145,7 @@ def make_app(token, backend, admin=None):
     for method in ("GET", "POST"):
         app.router.add_route(method, "/xiaozhi/ota/{token}", bootstrap)
     app.router.add_get("/xiaozhi/ws", connect)
+    app.router.add_get("/xiaozhi/battery/{level}", battery, allow_head=False)
     app.router.add_post("/xiaozhi/vision/{session}", upload_photo)
     if admin:
         admin.register(app, token, backend, robots)

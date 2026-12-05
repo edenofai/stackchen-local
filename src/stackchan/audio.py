@@ -1,6 +1,7 @@
 """XiaoZhi Opus framing: mono microphone packets in, 24 kHz speaker frames out."""
 
 import struct
+import subprocess
 
 import opuslib_next as opus
 
@@ -12,6 +13,17 @@ RATE = 24000  # speaker rate; OpenAI Realtime PCM and Kokoro both produce 24 kHz
 FRAME_MS = 120
 SAMPLES = RATE * FRAME_MS // 1000
 FRAME_BYTES = SAMPLES * 2
+
+
+def notification_ogg(pcm):
+    """The firmware's notification player accepts mono Ogg Opus with 60 ms packets."""
+    if not pcm:
+        raise ValueError("Empty notification audio")
+    return subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1",
+         "-i", "pipe:0", "-c:a", "libopus", "-frame_duration", "60", "-f", "ogg", "pipe:1"],
+        input=pcm, capture_output=True, check=True, timeout=10,
+    ).stdout
 
 
 class Audio:

@@ -11,6 +11,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from openai import APIError
 
 from . import agent, lmstudio
+from .battery import meter_line
 from .sentences import Sentences
 from .settings import settings
 from .status import row
@@ -54,6 +55,12 @@ class Local:
 
     async def stop(self):
         await self.stack.aclose()
+
+    async def battery_speech(self, instructions, facts, level):
+        joke = await lmstudio.battery_line(self.url, self.model, self.reasoning, instructions, facts)
+        line = meter_line(level, joke)
+        pcm, _ = await self.speech.synthesize(line, "english")
+        return line, pcm
 
     async def describe(self):
         """The rows Home shows about this backend."""
@@ -123,6 +130,7 @@ class Conversation:
         self.config = {"configurable": {"thread_id": thread}, "recursion_limit": STEPS}
         self.vad = Endpointer()
         self.reply = None
+        device.turn_busy = lambda: self.reply is not None or bool(self.vad.speech)
 
     def agent(self):
         backend = self.backend
