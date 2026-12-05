@@ -218,7 +218,7 @@ index 4cd3497..7dd84b2 100644
 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..5f50345 100644
+index b43b893..a376fac 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
 @@ -4,6 +4,8 @@
@@ -247,7 +247,15 @@ index b43b893..5f50345 100644
      avatar->init(lv_screen_active());
      avatar->getPanel()->onClick().connect([]() {
          static uint32_t last_toggle_tick = 0;
-@@ -287,7 +290,7 @@ void StackChanAvatarDisplay::SetupUI()
+@@ -267,7 +270,6 @@ void StackChanAvatarDisplay::SetupUI()
+     });
+
+     stackchan.attachAvatar(std::move(avatar));
+-    stackchan.addModifier(std::make_unique<BreathModifier>());
+     blink_modifier_id_ = stackchan.addModifier(std::make_unique<BlinkModifier>());
+     stackchan.addModifier(std::make_unique<HeadPetModifier>());
+     stackchan.addModifier(std::make_unique<ImuEventModifier>());
+@@ -287,7 +289,7 @@ void StackChanAvatarDisplay::SetupUI()
 
  void StackChanAvatarDisplay::LvglLock()
  {
@@ -256,7 +264,7 @@ index b43b893..5f50345 100644
          ESP_LOGE("Display", "Failed to lock display");
      }
  }
-@@ -363,6 +366,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+@@ -363,6 +365,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
          // Return to default pose
          auto& motion = GetStackChan().motion();
          motion.pitchServo().moveWithSpeed(0, 80);
@@ -266,7 +274,7 @@ index b43b893..5f50345 100644
 
      } else if (strcmp(emotion, "doubtful") == 0) {
          avatar.setEmotion(Emotion::Doubt);
-@@ -467,7 +473,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
+@@ -467,7 +472,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
@@ -275,7 +283,7 @@ index b43b893..5f50345 100644
  bool hal_bridge::is_xiaozhi_ready()
  {
      return _is_xiaozhi_ready;
-@@ -492,40 +498,37 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -492,40 +497,37 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      DisplayLockGuard lock(this);
 
@@ -516,7 +524,7 @@ index 0000000..9353301
 +endif()
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.cpp b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 new file mode 100644
-index 0000000..ff7455b
+index 0000000..996dcc3
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 @@ -0,0 +1,352 @@
@@ -777,7 +785,7 @@ index 0000000..ff7455b
 +
 +void SagaEye::show()
 +{
-+    // What the blink, breath and gaze ask for is remembered while thinking, and shown again afterwards.
++    // What the blink and gaze ask for is remembered while thinking, and shown again afterwards.
 +    const int side = _is_left_eye ? -1 : 1;
 +    int x = side * kEyeX, y = kEyeY, size = kEyeSize, lid = _weight, turn = _turn;
 +    if (_thinking) {
@@ -983,7 +991,7 @@ index 0000000..f382a8e
 +}  // namespace stackchan::avatar
 diff --git a/firmware/main/stackchan/lipsync/face.cpp b/firmware/main/stackchan/lipsync/face.cpp
 new file mode 100644
-index 0000000..9c4d001
+index 0000000..8f0c99c
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/face.cpp
 @@ -0,0 +1,172 @@
@@ -1001,19 +1009,19 @@ index 0000000..9c4d001
 +constexpr float kPi = 3.14159265f;
 +
 +struct Shape {
-+    float width, height, shoulder, taper, drop;
++    float width, height, shoulder, taper;
 +    float mood;  // how much of the mood's bend, shift and narrowing this pose keeps
 +};
 +constexpr Shape kShapes[kVisemes] = {
-+    {76, 4, 0.97f, 0, 0, 1},             // Rest
-+    {76, 4, 0.97f, 0, 0, 1},             // Closed: P, B, M
-+    {36, 8, 0.84f, 0, 0, 0.60f},         // Narrow: other consonants
-+    {88, 14, 0.46f, 0, 0, 0.72f},        // EE
-+    {54, 34, 0.26f, 0.12f, 5, 0.34f},    // AH
-+    {25, 27, 0, 0, 3, 0.05f},            // OO
-+    {65, 25, 0.35f, 0.12f, 4, 0.56f},    // EH
-+    {48, 25, 0.23f, 0.07f, 4, 0.49f},    // Schwa
-+    {39, 33, 0.06f, 0.05f, 5, 0.12f},    // OH
++    {76, 4, 0.97f, 0, 1},             // Rest
++    {76, 4, 0.97f, 0, 1},             // Closed: P, B, M
++    {36, 8, 0.84f, 0, 0.60f},         // Narrow: other consonants
++    {88, 14, 0.46f, 0, 0.72f},        // EE
++    {54, 34, 0.26f, 0.12f, 0.34f},    // AH
++    {25, 27, 0, 0, 0.05f},            // OO
++    {65, 25, 0.35f, 0.12f, 0.56f},    // EH
++    {48, 25, 0.23f, 0.07f, 0.49f},    // Schwa
++    {39, 33, 0.06f, 0.05f, 0.12f},    // OH
 +};
 +
 +struct Look {
@@ -1042,7 +1050,7 @@ index 0000000..9c4d001
 +    // The doubtful mouth is much shorter at rest. Speaking through it keeps a fifth of that.
 +    const float widen = look.widen * (mood == Mood::Doubt && !closed ? 0.2f : 1);
 +    return {shape.width + shape.mood * widen, shape.height,  shape.shoulder, shape.taper, look.bend * shape.mood,
-+            look.tilt * shape.mood,           look.x,        shape.drop + look.y};
++            look.tilt * shape.mood,           look.x,        look.y};
 +}
 +
 +const MouthPose& MouthMotion::step(const MouthPose& goal, float rate, bool closure, float seconds)
@@ -3197,10 +3205,10 @@ index 0000000..484fc6e
 +}
 diff --git a/firmware/tests/lipsync_test.cpp b/firmware/tests/lipsync_test.cpp
 new file mode 100644
-index 0000000..40204d1
+index 0000000..79448d8
 --- /dev/null
 +++ b/firmware/tests/lipsync_test.cpp
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,263 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -3343,7 +3351,7 @@ index 0000000..40204d1
 +    // A smile bends the closed mouth fully and leaves OO almost round.
 +    expectNear(MouthGoal(Viseme::Rest, Mood::Happy).bend, 12, 0, "smile");
 +    expectNear(MouthGoal(Viseme::OO, Mood::Happy).bend, 0.6f, 1e-4f, "smiling OO");
-+    expectNear(MouthGoal(Viseme::AH, Mood::Sad).y, 7, 0, "the jaw drops");
++    expectNear(MouthGoal(Viseme::AH, Mood::Sad).y, 2, 0, "the mouth opens about the line it closes on");
 +}
 +
 +void testMotion()
@@ -3399,7 +3407,7 @@ index 0000000..40204d1
 +    Box box;
 +    const MouthPose ah = MouthGoal(Viseme::AH, Mood::Neutral);
 +    const auto open  = render(ah, kCentre, box);
-+    expect(box.left >= 56 - 28 && box.right <= 56 + 28 && box.top >= 30 + 5 - 18 && box.bottom <= 30 + 5 + 18,
++    expect(box.left >= 56 - 28 && box.right <= 56 + 28 && box.top >= 30 - 18 && box.bottom <= 30 + 18,
 +           "the open mouth is where its pose says");
 +    expect(ink(open) > 0.7f * ah.width * ah.height && ink(open) < ah.width * ah.height, "the open mouth is filled");
 +    for (int y = 0; y < kHeight; y++) {
@@ -3409,7 +3417,8 @@ index 0000000..40204d1
 +            expect(std::abs(open[y * kWidth + x] - open[y * kWidth + kWidth - 1 - x]) <= 2, "left matches right");
 +        }
 +    }
-+    expect(open[35 * kWidth + 56] == 255, "solid in the middle");
++    expect(open[30 * kWidth + 56] == 255, "solid in the middle");
++    expect(std::abs(box.top + box.bottom - 2 * 30) <= 1, "opens as far up as down");
 +
 +    // The closed mouth is a bar 76 by 4 with round ends.
 +    const auto closed = render(MouthGoal(Viseme::Closed, Mood::Neutral), kCentre, box);
