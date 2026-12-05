@@ -172,9 +172,9 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(f"/xiaozhi/battery/{level}?played={played}", headers=headers)
             self.assertEqual(response.status, 200)
             self.assertTrue((await response.read()).startswith(b"OggS"))
-            facts = self.requests[-1]["messages"][-1]["content"]
-            self.assertIn(previous, facts.splitlines()[0])
-            self.assertEqual(facts.splitlines()[1:], [f"Battery: {level} percent."])
+            previous_line, battery = self.requests[-1]["messages"][-1]["content"].splitlines()
+            self.assertIn(previous, previous_line)
+            self.assertEqual(battery, f"Battery: {level} percent.")
 
     async def test_battery_request_in_flight_yields_to_conversation(self):
         headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}

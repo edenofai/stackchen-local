@@ -35,15 +35,16 @@ async def recorded_line(api):
         if msg.type != WSMsgType.TEXT:
             break
         event = msg.json()
-        if event["type"] == "response.output_audio.delta":
+        kind = event["type"]
+        if kind == "response.output_audio.delta":
             pcm.extend(base64.b64decode(event["delta"]))
-        elif event["type"] == "response.output_audio_transcript.done":
+        elif kind == "response.output_audio_transcript.done":
             transcript = event["transcript"]
-        elif event["type"] == "response.done":
+        elif kind == "response.done":
             if event["response"]["status"] == "completed" and pcm:
                 return transcript, bytes(pcm)
             break
-        elif event["type"] == "error":
+        elif kind == "error":
             break
     raise RuntimeError("Realtime did not finish the battery reminder")
 
@@ -67,13 +68,12 @@ class Realtime:
         async with ClientSession() as client:
             async with client.ws_connect(self.api_url, params={"model": self.model},
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
-                request = {"type": "response.create", "response": {
+                await api.send_json({"type": "response.create", "response": {
                     "conversation": "none", "output_modalities": ["audio"],
                     "instructions": replace_battery_tag(level, instructions),
                     "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": facts}]}],
                     "audio": {"output": {"voice": REALTIME.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
-                }}
-                await api.send_json(request)
+                }})
                 line, pcm = await recorded_line(api)
         if not correct_reading(level, line):
             raise ValueError(f"Realtime reminder did not open with the measured {level}% battery level")

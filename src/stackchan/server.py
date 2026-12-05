@@ -53,8 +53,8 @@ def make_app(token, backend, admin=None):
             delivery = int(played) if played is not None else last + (band != last_band)
             if delivery != last:
                 previous = candidate if delivery == last + 1 else None
-            previous = previous or ("(first reminder)" if delivery == 0 else "(unavailable)")
-            facts = f"Previous line to retire: {previous}\nBattery: {level} percent."
+            previous_line = previous or ("(first reminder)" if delivery == 0 else "(unavailable)")
+            facts = f"Previous line to retire: {previous_line}\nBattery: {level} percent."
             async with asyncio.timeout(45):
                 line, pcm = await backend.battery_speech(backend.prompts["system/low-battery"], facts, level)
                 audio = await asyncio.to_thread(notification_ogg, pcm)
