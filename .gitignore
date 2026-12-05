@@ -13,6 +13,10 @@ __pycache__/
 # Downloaded speech models and conversation history
 models/
 memory.sqlite*
+
+# Local
+AGENTS.md
+docs/**/*.md
 .claude/
 .ruff_cache/
 

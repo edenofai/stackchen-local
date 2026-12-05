@@ -3735,10 +3735,10 @@ index 0000000000000000000000000000000000000000..c421a516d1d6b2c73b639353f8959030
 +}
 diff --git a/tools/verify_saga_image.py b/tools/verify_saga_image.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6e8152146c7570613999325c77dfe43bf264960
+index 0000000000000000000000000000000000000000..bdf9e9ec95809fc1b900078ce4171478e164bb14
 --- /dev/null
 +++ b/tools/verify_saga_image.py
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,47 @@
 +"""Check a StackChan application image before flashing. Run with ESP-IDF's Python."""
 +
 +import argparse
@@ -3747,7 +3747,6 @@ index 0000000000000000000000000000000000000000..b6e8152146c7570613999325c77dfe43
 +from pathlib import Path
 +
 +from esptool.bin_image import LoadFirmwareImage
-+from esptool.util import FatalError
 +
 +
 +# The first robot-tested build with both voice fixes predates the embedded profile.
@@ -3757,20 +3756,23 @@ index 0000000000000000000000000000000000000000..b6e8152146c7570613999325c77dfe43
 +
 +def verify(path):
 +    data = path.read_bytes()
++    digest = hashlib.sha256(data).hexdigest()
++    if digest == TESTED_IMAGE:
++        return digest
++
 +    try:
 +        image = LoadFirmwareImage("esp32s3", data)
-+    except (FatalError, struct.error, TypeError) as exc:
++        # esp_app_desc_t starts with the magic word and has a 32-byte project_name at offset 48.
++        magic, project = struct.unpack_from("<I44x32s", image.segments[0].data)
++    except (IndexError, RuntimeError, struct.error, TypeError) as exc:
 +        raise ValueError("Invalid or truncated ESP32-S3 image") from exc
-+    if image.chip_id != image.ROM_LOADER.IMAGE_CHIP_ID or not image.segments:
-+        raise ValueError("Expected an ESP32-S3 application image")
-+    desc = image.segments[0].data
-+    if desc[:4] != bytes.fromhex("3254cdab") or desc[48:80].rstrip(b"\0") != b"stack-chan":
-+        raise ValueError("Expected the StackChan application")
++    if (image.chip_id != image.ROM_LOADER.IMAGE_CHIP_ID
++            or magic != 0xABCD5432 or project.rstrip(b"\0") != b"stack-chan"):
++        raise ValueError("Expected the StackChan application for ESP32-S3")
 +    if (not image.append_digest or image.stored_digest != image.calc_digest
 +            or image.checksum != image.calculate_checksum()):
 +        raise ValueError("Firmware image failed its integrity check")
-+    digest = hashlib.sha256(data).hexdigest()
-+    if digest != TESTED_IMAGE and not any(VOICE_PROFILE in segment.data for segment in image.segments):
++    if not any(VOICE_PROFILE in segment.data for segment in image.segments):
 +        raise ValueError("Unrecognized Saga voice build. Rebuild from firmware/ before flashing.")
 +    return digest
 +
