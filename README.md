@@ -101,37 +101,20 @@ Secrets stay in `.env`. Set `STACKCHAN_SETTINGS` to load a settings file from so
 
 ![StackChan turns toward a red origami crane on a lamp-lit workbench.](docs/banners/saga-firmware.webp)
 
-The Saga patch upgrades M5Stack StackChan 1.6.2. Install it once on the robot to use the features below. [Get the patch](patches/stackchan-v1.6.2-saga.patch)
+Saga upgrades M5Stack StackChan 1.6.2. This repository builds it directly from [the firmware source](firmware/).
 
-- **An expressive face.** StackChan brings its emotions to life with a new face and expression set. When thinking, it gazes up and to the left, even while talking.
-- **Low-battery wisecracks.** At 20%, 10%, and 5% battery, StackChan puts on a sad face and moves its mouth as it delivers a fresh, sarcastic plea for the charger. If you’re chatting, it waits for a pause.
-- **Smoother movement.** StackChan eases into each movement and slows before changing direction. It keeps its own rhythm, even when Wi-Fi is slow.
-- **Smoother speech.** StackChan gives speech playback priority over head movement and face animation. Once the head relaxes, it stops asking the servos whether they are moving.
-- **A mouth that speaks.** StackChan shapes its mouth to each sound in Local mode, bringing its lips together for P, B, and M. The animation follows its voice and stops when interrupted. In Realtime, its mouth opens and closes as it speaks. 
+- **Improved movement.** Stackchan moves so much faster and smooth. Plus a gentle nod for “yes,” a graceful head shake for “absolutely not.”
+- **A new expression set.** StackChan grins, sulks, and glances away when you give it something to think about.
+- **Better Lipsync.** Ask StackChan to say “banana” and watch its little mouth form the word.
+- **Low-battery warning.** StackChan asks for the charger with a frankly unnecessary remark.
+- **Steady speech.** StackChan can look around mid-joke and still land the punchline.
 
 <details>
-<summary>Build and install the patch</summary>
+<summary>Build and install Saga</summary>
 
-For a robot with its factory assets installed, start in the root of this bridge repository with ESP-IDF v6.1 active.
+Start in this repository. The [firmware build guide](firmware/README.md) covers fetching dependencies, building with ESP-IDF 6.1, verifying the exact image, and installing it on the robot.
 
-```sh
-saga_patch="$PWD/patches/stackchan-v1.6.2-saga.patch"
-saga_check="$PWD/tools/verify_saga_image.py"
-git clone https://github.com/m5stack/StackChan.git ../StackChan-firmware
-cd ../StackChan-firmware
-git checkout --detach 0808a479697b2ad8ce4d5edc3eba243ada8d39bc
-git apply --check "$saga_patch" && git apply "$saga_patch"
-cd firmware
-python3 fetch_repos.py
-printf '%s\n' CONFIG_FLASH_NONE_ASSETS=y > sdkconfig.defaults.local
-idf.py reconfigure
-ninja -C build lang_header
-idf.py app && python "$saga_check" build/stack-chan.bin
-```
-
-The build checks the speech and servo fixes in the firmware sources. Before flashing, run the image check on the exact `.bin` you will install. It checks the image integrity and the voice fixes and prints the file’s SHA-256. If you reuse an existing `sdkconfig`, enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` before building.
-
-Back up the robot’s flash and identify its active firmware slot. Use ESP-IDF’s OTA tool to write the image to the other slot. Verify the write, select that slot, and reboot. With the bridge running, open **AI.AGENT** so the robot can confirm the installation. [M5Stack build guide](https://github.com/m5stack/StackChan/blob/0808a479697b2ad8ce4d5edc3eba243ada8d39bc/firmware/README.md) · [ESP-IDF OTA tool](https://github.com/espressif/esp-idf/blob/v6.1/components/app_update/otatool.py)
+If you maintain a separate M5Stack checkout at `0808a479`, you can apply the [generated Saga patch](patches/stackchan-v1.6.2-saga.patch) at its root before fetching dependencies.
 
 On hardware, we verified the flashed image by reading it back. StackChan negotiated lip-sync, played English and Mandarin replies with mouth cues, and returned to listening after each phrase. Earlier hardware checks covered skipping a forced update at startup, nodding, shaking the head, and sending a 320 × 240 photo to the Mac.
 
@@ -147,12 +130,20 @@ Run the bridge tests on an Apple Silicon Mac without a robot, models, or API cre
 uv run --locked --extra local python -m unittest discover -s tests -v
 ```
 
-Run the firmware host tests from the root of the patched **StackChan firmware checkout**. They cover mouth timing after a playback stall, the final pose as the speaker buffer drains, and head movement.
+Run all four firmware host tests from this repository. They cover head gestures, motion math, lip-sync, and battery warnings.
 
 ```sh
-cmake -S firmware/tests -B build/tests
-cmake --build build/tests
-ctest --test-dir build/tests --output-on-failure
+python3 firmware/fetch_repos.py
+cmake -S firmware/tests -B firmware/build/host-tests
+cmake --build firmware/build/host-tests
+ctest --test-dir firmware/build/host-tests --output-on-failure
+```
+
+Make firmware changes in `firmware/`. Before committing them, regenerate the downloadable patch from the root of a full Git clone. The generator compares your working sources with the pinned upstream imports. The release tests check that the patch is current.
+
+```sh
+python3 tools/generate_saga_patch.py
+python3 tools/generate_saga_patch.py --check
 ```
 
 After changing the settings models in `src/stackchan/settings.py`, regenerate the schema with `uv run --locked python -m stackchan.settings`.

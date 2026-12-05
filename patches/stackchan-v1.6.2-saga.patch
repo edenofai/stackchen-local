@@ -1,21 +1,80 @@
+diff --git a/firmware/README.md b/firmware/README.md
+index a6223f99f602eaf6c022fd4ff5156ba1c8bcb60f..f16ac37fed72a697163c0b264378054f9993d028 100644
+--- a/firmware/README.md
++++ b/firmware/README.md
+@@ -1,34 +1,32 @@
++# Build and install Saga firmware
+ 
+-## Build
++Saga targets the M5Stack StackChan ESP32-S3. Use ESP-IDF 6.1 and run the following commands from `firmware/`. The dependency script installs the component versions in `repos.json`. [ESP-IDF setup](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/index.html)
+ 
+-### Fetch Dependencies
+-
+-```bash
+-python3 ./fetch_repos.py
++```sh
++python3 fetch_repos.py
+ ```
+ 
+-### Tool Chains
+-
+-[ESP-IDF v6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/index.html)
+-
+-### Build
++For a robot with factory assets installed, add `CONFIG_FLASH_NONE_ASSETS=y` to `sdkconfig.defaults.local`. If you reuse an existing `sdkconfig`, check that `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` is enabled.
+ 
+-```bash
+-idf.py build
++```sh
++idf.py reconfigure
++ninja -C build lang_header
++idf.py app
++python ../tools/verify_saga_image.py build/stack-chan.bin
+ ```
+ 
+-### Host-side tests
++The build checks speech priority and idle servo polling. The image verifier checks the resulting StackChan binary and prints its SHA-256.
+ 
+-The motion coordinate helpers can be tested without ESP-IDF hardware:
++## Install on the robot
+ 
+-```bash
+-cmake -S tests -B build-host-tests
+-cmake --build build-host-tests
+-ctest --test-dir build-host-tests --output-on-failure
+-```
++Back up the flash and identify the active OTA slot. Write the verified `build/stack-chan.bin` to the inactive slot, read it back, and compare those bytes with the same file before selecting that slot for boot. Reboot with the bridge running and open **AI.AGENT** so the robot can confirm the installation. [ESP-IDF OTA tool](https://github.com/espressif/esp-idf/blob/v6.1/components/app_update/otatool.py)
++
++## Run the firmware tests
+ 
+-### Flash
++After fetching dependencies, run the gesture, motion math, lip-sync, and battery tests on your computer.
+ 
+-```bash
+-idf.py flash
++```sh
++cmake -S tests -B build/host-tests
++cmake --build build/host-tests
++ctest --test-dir build/host-tests --output-on-failure
+ ```
 diff --git a/firmware/main/CMakeLists.txt b/firmware/main/CMakeLists.txt
-index d118f7e..b649564 100644
+index d118f7eb6d3b92470835f63d9b8e11e00223feea..b6495649f8b4454b1b75a4bde6a26b4f387d159e 100644
 --- a/firmware/main/CMakeLists.txt
 +++ b/firmware/main/CMakeLists.txt
 @@ -334,6 +334,10 @@ idf_component_register(SRCS ${SOURCES}
                          smooth_ui_toolkit
                      )
-
+ 
 +include("${CMAKE_CURRENT_LIST_DIR}/saga_voice.cmake")
 +set_property(SOURCE hal/hal.cpp APPEND PROPERTY COMPILE_DEFINITIONS
 +    SAGA_VOICE_PROFILE="stackchan-saga-voice-v1")
 +
  target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
  target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
-
+ 
 diff --git a/firmware/main/hal/board/battery_warnings.h b/firmware/main/hal/board/battery_warnings.h
 new file mode 100644
-index 0000000..d28ca90
+index 0000000000000000000000000000000000000000..d28ca903bf1db433ebf4e40ebc00a7e42db55e3d
 --- /dev/null
 +++ b/firmware/main/hal/board/battery_warnings.h
 @@ -0,0 +1,38 @@
@@ -58,7 +117,7 @@ index 0000000..d28ca90
 +
 +}  // namespace hal_bridge
 diff --git a/firmware/main/hal/board/hal_bridge.h b/firmware/main/hal/board/hal_bridge.h
-index aab08f0..d49cbd4 100644
+index aab08f04d2c47bb8e4ebcf9543fad43c43975591..d49cbd47cea9e43deec25ba41e63d2eddc449f88 100644
 --- a/firmware/main/hal/board/hal_bridge.h
 +++ b/firmware/main/hal/board/hal_bridge.h
 @@ -4,6 +4,7 @@
@@ -78,7 +137,7 @@ index aab08f0..d49cbd4 100644
  void board_set_backlight_brightness(uint8_t brightness, bool permanent = false);
  uint8_t board_get_backlight_brightness();
 diff --git a/firmware/main/hal/board/stackchan.cc b/firmware/main/hal/board/stackchan.cc
-index e4ab07a..52a29a3 100644
+index e4ab07ae3fbb50d02f8a5becf50e51b52273d992..52a29a3430fa0193d62daa5a9785f09611eaa253 100644
 --- a/firmware/main/hal/board/stackchan.cc
 +++ b/firmware/main/hal/board/stackchan.cc
 @@ -348,8 +348,8 @@ private:
@@ -90,7 +149,7 @@ index e4ab07a..52a29a3 100644
 +        int64_t status_us        = 0;
 +        int64_t level_us         = 0;
      };
-
+ 
      i2c_master_bus_handle_t i2c_bus_;
 @@ -363,6 +363,7 @@ private:
      hal_bridge::XiaozhiConfig_t xiaozhi_config_;
@@ -119,7 +178,7 @@ index e4ab07a..52a29a3 100644
 +                power_state_.level_us           = now;
              }
          }
-
+ 
 @@ -460,10 +462,18 @@ private:
  
          power_save_timer_ = new PowerSaveTimer(-1, seconds_to_sleep, seconds_to_shutdown);
@@ -147,7 +206,7 @@ index e4ab07a..52a29a3 100644
 +        if (!power_state_.status_us || !power_state_.level_us) {
              return false;
          }
-
+ 
 @@ -730,6 +740,16 @@ public:
          return true;
      }
@@ -178,7 +237,7 @@ index e4ab07a..52a29a3 100644
  {
      auto& board      = Board::GetInstance();
 diff --git a/firmware/main/hal/board/stackchan_camera.cc b/firmware/main/hal/board/stackchan_camera.cc
-index 4cd3497..7dd84b2 100644
+index 4cd349735553c11a2404de45cfe7faaf3903a367..7dd84b26dcd4724813a0c583c28cc5a1a9ce0a28 100644
 --- a/firmware/main/hal/board/stackchan_camera.cc
 +++ b/firmware/main/hal/board/stackchan_camera.cc
 @@ -1,11 +1,33 @@
@@ -187,7 +246,7 @@ index 4cd3497..7dd84b2 100644
  #include "hal_bridge.h"
 +#include <hal/hal.h>
 +#include <stackchan/stackchan.h>
-
+ 
  bool StackChanCamera::Capture()
  {
 -    hal_bridge::app_play_sound(OGG_CAMERA_SHUTTER);
@@ -215,10 +274,10 @@ index 4cd3497..7dd84b2 100644
 +    }
 +    return false;
  }
-
+ 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..fcd0d60 100644
+index b43b89394ba55cb527c3da0db63e277f58ae2aa1..fcd0d6034302ca2faf9bf3f145928f673225b2bd 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
 @@ -4,6 +4,8 @@
@@ -237,11 +296,11 @@ index b43b893..fcd0d60 100644
 +#include <stackchan/avatar/skins/saga/saga.h>
  #include <assets/lang_config.h>
  #include <hal/hal.h>
-
+ 
 @@ -251,7 +254,7 @@ void StackChanAvatarDisplay::SetupUI()
-
+ 
      ESP_LOGI(TAG, "Creating Stack-chan Avatar...");
-
+ 
 -    auto avatar = std::make_unique<DefaultAvatar>();
 +    auto avatar = std::make_unique<SagaAvatar>();
      avatar->init(lv_screen_active());
@@ -249,14 +308,14 @@ index b43b893..fcd0d60 100644
          static uint32_t last_toggle_tick = 0;
 @@ -267,7 +270,6 @@ void StackChanAvatarDisplay::SetupUI()
      });
-
+ 
      stackchan.attachAvatar(std::move(avatar));
 -    stackchan.addModifier(std::make_unique<BreathModifier>());
      blink_modifier_id_ = stackchan.addModifier(std::make_unique<BlinkModifier>());
      stackchan.addModifier(std::make_unique<HeadPetModifier>());
      stackchan.addModifier(std::make_unique<ImuEventModifier>());
 @@ -287,7 +289,7 @@ void StackChanAvatarDisplay::SetupUI()
-
+ 
  void StackChanAvatarDisplay::LvglLock()
  {
 -    if (!Lock(30000)) {
@@ -267,12 +326,12 @@ index b43b893..fcd0d60 100644
 @@ -297,25 +299,34 @@ void StackChanAvatarDisplay::LvglUnlock()
      Unlock();
  }
-
+ 
 -void StackChanAvatarDisplay::CreateIdleMotionModifier()
 +void StackChanAvatarDisplay::SetIdleModifiers(bool idle)
  {
      auto& stackchan = GetStackChan();
-
+ 
 +    // Idle expressions also run when the user has disabled head movement.
 +    if (idle == (idle_expression_modifier_id_ >= 0)) return;
 +    if (!idle) {
@@ -303,17 +362,17 @@ index b43b893..fcd0d60 100644
      }
 +    idle_expression_modifier_id_ = stackchan.addModifier(std::make_unique<IdleExpressionModifier>());
  }
-
+ 
  void StackChanAvatarDisplay::SetEmotion(const char* emotion)
 @@ -328,10 +339,17 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
-
+ 
      DisplayLockGuard lock(this);
-
+ 
 -    // ESP_LOGE(TAG, "SetEmotion: %s", emotion);
 +    if (!lock) return;
-
+ 
      auto& avatar = stackchan.avatar();
-
+ 
 +    const bool sleepy = strcmp(emotion, "sleepy") == 0;
 +    if (is_sleeping_ && !sleepy) {
 +        avatar.setSpeech("");
@@ -344,18 +403,18 @@ index b43b893..fcd0d60 100644
 -            idle_expression_modifier_id_ = -1;
 -        }
 +        SetIdleModifiers(false);
-
+ 
          // Return to default pose
          auto& motion = GetStackChan().motion();
          motion.pitchServo().moveWithSpeed(0, 80);
 +        if (hal_bridge::is_xiaozhi_idle()) {
 +            motion.yawServo().moveWithSpeed(0, 80);
 +        }
-
+ 
      } else if (strcmp(emotion, "doubtful") == 0) {
          avatar.setEmotion(Emotion::Doubt);
 @@ -467,7 +478,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
-
+ 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
 -static bool _is_xiaozhi_idle  = false;
@@ -364,9 +423,9 @@ index b43b893..fcd0d60 100644
  {
      return _is_xiaozhi_ready;
 @@ -492,80 +503,46 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
-
+ 
      DisplayLockGuard lock(this);
-
+ 
 -    bool is_idle      = false;
 -    bool is_listening = false;
 +    if (!lock) return;
@@ -381,7 +440,7 @@ index b43b893..fcd0d60 100644
 +        avatar.mouth().setWeight(0);
 +        speaking_modifier_id_ = -1;
 +    }
-
+ 
 -    if (strcmp(status, Lang::Strings::LISTENING) == 0) {
 -        if (speaking_modifier_id_ >= 0) {
 -            // Start speaking
@@ -394,11 +453,11 @@ index b43b893..fcd0d60 100644
 +        is_sleeping_ = false;
 +    }
 +    const bool is_idle = strcmp(status, Lang::Strings::STANDBY) == 0;
-
+ 
 +    if (strcmp(status, Lang::Strings::LISTENING) == 0) {
          GetHAL().setRgbColor(0, 0, 50, 0);
          GetHAL().refreshRgb();
-
+ 
 -    } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
 +    } else if (is_idle) {
          _is_xiaozhi_ready = true;
@@ -413,10 +472,10 @@ index b43b893..fcd0d60 100644
 -        is_idle = true;
 +        motion.pitchServo().cancelGesture();
 +        motion.yawServo().cancelGesture();
-
+ 
          GetHAL().setRgbColor(0, 0, 0, 0);
          GetHAL().refreshRgb();
-
+ 
 -    } else if (strcmp(status, Lang::Strings::SPEAKING) == 0) {
 -        if (speaking_modifier_id_ < 0) {
 -            speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
@@ -428,7 +487,7 @@ index b43b893..fcd0d60 100644
      } else {
          avatar.setSpeech(status);
      }
-
+ 
 -    if (is_idle) {
 -        // Start idle motion
 -        ESP_LOGW(TAG, "Start idle motion");
@@ -466,23 +525,23 @@ index b43b893..fcd0d60 100644
 +    SetIdleModifiers(is_idle);
 +    _is_xiaozhi_idle = is_idle;
  }
-
+ 
  void StackChanAvatarDisplay::ShowNotification(const char* notification, int duration_ms)
 diff --git a/firmware/main/hal/board/stackchan_display.h b/firmware/main/hal/board/stackchan_display.h
-index f16f1f3..1a6ad5d 100644
+index f16f1f3eae12efa5423fc83a784502fa876021e4..1a6ad5d6c9b90938dff615ff6bc935d82fe1b711 100644
 --- a/firmware/main/hal/board/stackchan_display.h
 +++ b/firmware/main/hal/board/stackchan_display.h
 @@ -25,7 +25,7 @@ private:
      esp_timer_handle_t preview_timer_                = nullptr;
      std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
-
+ 
 -    void CreateIdleMotionModifier();
 +    void SetIdleModifiers(bool idle);
-
+ 
  protected:
      virtual bool Lock(int timeout_ms = 0) override;
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
-index 3ca8a14..3bf7770 100644
+index 3ca8a143910f2dfc8aa9b7cfddc59f5d3e6413e5..3bf7770b12b76410bc9e5e8025f3d64fc71f3139 100644
 --- a/firmware/main/hal/hal.cpp
 +++ b/firmware/main/hal/hal.cpp
 @@ -145,18 +145,31 @@ void Hal::xiaozhi_board_init()
@@ -492,7 +551,7 @@ index 3ca8a14..3bf7770 100644
 +    constexpr unsigned active_ui_ticks = 6;  // Keep stock 120 ms voice UI cadence at 50 Hz.
 +    unsigned active_tick = 0;
 +    TickType_t last_wake = xTaskGetTickCount();
-
+ 
      while (1) {
 -        vTaskDelay(pdMS_TO_TICKS(20));
 -
@@ -506,7 +565,7 @@ index 3ca8a14..3bf7770 100644
 +            last_wake = xTaskGetTickCount();
 +            if (!voice_active) continue;
 +        }
-
+ 
 -        if (!hal_bridge::is_xiaozhi_idle()) {
 -            vTaskDelay(pdMS_TO_TICKS(100));
 +        if (voice_active && ++active_tick < active_ui_ticks) {
@@ -518,28 +577,28 @@ index 3ca8a14..3bf7770 100644
 +            continue;
          }
 +        active_tick = 0;
-
+ 
 +        tools::update_reminders();
 +        LvglLockGuard lock;
          GetStackChan().update();
-
+ 
          if (!hal_bridge::is_xiaozhi_ready()) {
 @@ -178,9 +191,12 @@ static void _stackchan_update_task(void* param)
-
+ 
  void Hal::startXiaozhi()
  {
 -    mclog::tagInfo(_tag, "start xiaozhi");
 +    mclog::tagInfo(_tag, "start xiaozhi ({})", SAGA_VOICE_PROFILE);
-
+ 
      auto& motion = GetStackChan().motion();
 +    // This task now supplies the 20 ms clock. A second millis() gate drops e.g. a 19 ms frame after a late tick.
 +    motion.yawServo().setExternallyClocked();
 +    motion.pitchServo().setExternallyClocked();
      motion.setAutoAngleSyncEnabled(true);
      motion.setAutoTorqueReleaseEnabled(true);
-
+ 
 diff --git a/firmware/main/hal/hal_mcp.cpp b/firmware/main/hal/hal_mcp.cpp
-index 0d73851..0753760 100644
+index 0d738517145291bc5dee83a17a5e3bfac6f355e6..07537600a8a81f182e58d6eebb59ae78502f0a73 100644
 --- a/firmware/main/hal/hal_mcp.cpp
 +++ b/firmware/main/hal/hal_mcp.cpp
 @@ -8,6 +8,7 @@
@@ -547,13 +606,13 @@ index 0d73851..0753760 100644
  #include <stackchan/stackchan.h>
  #include <apps/common/common.h>
 +#include <climits>
-
+ 
  using namespace stackchan;
-
+ 
 @@ -69,6 +70,31 @@ void Hal::xiaozhi_mcp_init()
                             return true;
                         });
-
+ 
 +    auto add_gesture = [&](const char* name, const char* description, bool nod) {
 +        mcp_server.AddTool(name, description,
 +            PropertyList({Property("id", kPropertyTypeInteger, 1, INT_MAX),
@@ -583,17 +642,17 @@ index 0d73851..0753760 100644
      mcp_server.AddTool(
          "self.robot.set_led_color",
 diff --git a/firmware/main/hal/hal_servo.cpp b/firmware/main/hal/hal_servo.cpp
-index a2429e2..795260c 100644
+index a2429e29ed747341d54b8715480798102ee07efe..795260c3291b16f51169141add1a5949434b6a8c 100644
 --- a/firmware/main/hal/hal_servo.cpp
 +++ b/firmware/main/hal/hal_servo.cpp
 @@ -83,22 +83,27 @@ public:
          }
-
+ 
          check_mode(Mode::Position);
 +        record_write_tick();
          _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
      }
-
+ 
 -    int getCurrentAngle() override
 +    bool readMeasuredAngle(int& angle) override
      {
@@ -608,7 +667,7 @@ index a2429e2..795260c 100644
 +        angle = uitk::clamp(raw_pos_to_angle(current_pos), getAngleLimit().x, getAngleLimit().y);
 +        return true;
 +    }
-
+ 
 -        int angle = raw_pos_to_angle(current_pos);
 -        angle     = uitk::clamp(angle, getAngleLimit().x, getAngleLimit().y);
 -        // mclog::tagInfo(_tag, "id: {} current pos: {} angle: {}", _id, current_pos, angle);
@@ -621,10 +680,10 @@ index a2429e2..795260c 100644
 +        }
          return angle;
      }
-
+ 
 diff --git a/firmware/main/saga_voice.cmake b/firmware/main/saga_voice.cmake
 new file mode 100644
-index 0000000..9353301
+index 0000000000000000000000000000000000000000..9353301f431e55c5b86bf3cadcc0daab7c984054
 --- /dev/null
 +++ b/firmware/main/saga_voice.cmake
 @@ -0,0 +1,35 @@
@@ -665,7 +724,7 @@ index 0000000..9353301
 +endif()
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.cpp b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 new file mode 100644
-index 0000000..de2c34f
+index 0000000000000000000000000000000000000000..de2c34fa214eacb760a2dd93d6a07766a824d29d
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 @@ -0,0 +1,344 @@
@@ -1015,7 +1074,7 @@ index 0000000..de2c34f
 +}
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.h b/firmware/main/stackchan/avatar/skins/saga/saga.h
 new file mode 100644
-index 0000000..a72d3a4
+index 0000000000000000000000000000000000000000..a72d3a45fad283d75a2ada8fa8ab49ce4ea9f08a
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.h
 @@ -0,0 +1,102 @@
@@ -1123,7 +1182,7 @@ index 0000000..a72d3a4
 +}  // namespace stackchan::avatar
 diff --git a/firmware/main/stackchan/lipsync/face.cpp b/firmware/main/stackchan/lipsync/face.cpp
 new file mode 100644
-index 0000000..668d07a
+index 0000000000000000000000000000000000000000..668d07a7ae9c9eb442a26a26c90e684ed574057a
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/face.cpp
 @@ -0,0 +1,172 @@
@@ -1301,7 +1360,7 @@ index 0000000..668d07a
 +}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/lipsync/face.h b/firmware/main/stackchan/lipsync/face.h
 new file mode 100644
-index 0000000..4068282
+index 0000000000000000000000000000000000000000..4068282efd804f6485bce5b3780562e3ff1df949
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/face.h
 @@ -0,0 +1,66 @@
@@ -1373,7 +1432,7 @@ index 0000000..4068282
 +}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/lipsync/viseme.h b/firmware/main/stackchan/lipsync/viseme.h
 new file mode 100644
-index 0000000..5b56a1c
+index 0000000000000000000000000000000000000000..5b56a1ca0f834970d2dd069c8bcb57a4cb08e64f
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/viseme.h
 @@ -0,0 +1,99 @@
@@ -1477,11 +1536,11 @@ index 0000000..5b56a1c
 +
 +}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/motion/motion.cpp b/firmware/main/stackchan/motion/motion.cpp
-index 21e5468..7380bd8 100644
+index 21e54683bcf08b8f9b5754e3e4cc87c0589cf62d..7380bd84ae7fda88711938888f9cc89edec269da 100644
 --- a/firmware/main/stackchan/motion/motion.cpp
 +++ b/firmware/main/stackchan/motion/motion.cpp
 @@ -17,10 +17,19 @@ void Motion::init()
-
+ 
  void Motion::update()
  {
 +    std::unique_lock lock(_head_update_mutex, std::try_to_lock);
@@ -1489,7 +1548,7 @@ index 21e5468..7380bd8 100644
      _yaw_servo->update();
      _pitch_servo->update();
  }
-
+ 
 +std::unique_lock<std::mutex> Motion::tryHoldStillForPhoto()
 +{
 +    std::unique_lock lock(_head_update_mutex, std::try_to_lock);
@@ -1501,7 +1560,7 @@ index 21e5468..7380bd8 100644
  {
      return *_yaw_servo;
 diff --git a/firmware/main/stackchan/motion/motion.h b/firmware/main/stackchan/motion/motion.h
-index 871d69f..d2093b3 100644
+index 871d69f523d01720ed7ed46579f978d13d61a759..d2093b3363a67f78cb6bce895ede3691ca87db7b 100644
 --- a/firmware/main/stackchan/motion/motion.h
 +++ b/firmware/main/stackchan/motion/motion.h
 @@ -8,6 +8,7 @@
@@ -1509,12 +1568,12 @@ index 871d69f..d2093b3 100644
  #include <uitk/short_namespace.hpp>
  #include <memory>
 +#include <mutex>
-
+ 
  namespace stackchan::motion {
-
+ 
 @@ -149,6 +150,7 @@ public:
      void lookAtPoint(float x, float y, float z, int speed = 500);
-
+ 
      bool isMoving();
 +    std::unique_lock<std::mutex> tryHoldStillForPhoto();
      uitk::Vector2i getCurrentAngles();
@@ -1522,14 +1581,14 @@ index 871d69f..d2093b3 100644
      int getCurrentPitchAngle();
 @@ -160,6 +162,7 @@ public:
      bool isModifyLocked();
-
+ 
  private:
 +    std::mutex _head_update_mutex;
      std::unique_ptr<Servo> _yaw_servo;
      std::unique_ptr<Servo> _pitch_servo;
      bool _is_modify_locked = false;
 diff --git a/firmware/main/stackchan/motion/servo.cpp b/firmware/main/stackchan/motion/servo.cpp
-index cfbefe0..6472505 100644
+index cfbefe0e99067133fb8a2e08913dc6be1816c638..64725057d76deec54eff6842461f3de572cf1168 100644
 --- a/firmware/main/stackchan/motion/servo.cpp
 +++ b/firmware/main/stackchan/motion/servo.cpp
 @@ -5,6 +5,8 @@
@@ -1538,11 +1597,11 @@ index cfbefe0..6472505 100644
  #include <hal/hal.h>
 +#include <algorithm>
 +#include <cmath>
-
+ 
  using namespace uitk;
-
+ 
 @@ -37,14 +39,18 @@ void Servo::init()
-
+ 
  void Servo::update()
  {
 -    // Keep update in at most 50Hz
@@ -1557,7 +1616,7 @@ index cfbefe0..6472505 100644
 +    if (gestureRunning()) {
 +        update_gesture();
 +    }
-
+ 
      // Apply animation
 -    if (!_angle_anim.done()) {
 +    else if (!_angle_anim.done()) {
@@ -1567,7 +1626,7 @@ index cfbefe0..6472505 100644
 @@ -55,13 +61,11 @@ void Servo::update()
          set_angle_impl(_angle_anim.end);
      }
-
+ 
 -    // Auto release torque on rest
 -    else if (_auto_torque_release_enabled && !isMoving()) {
 -        if (GetHAL().millis() - _last_torque_check_tick > 200) {
@@ -1584,16 +1643,16 @@ index cfbefe0..6472505 100644
      }
  }
 @@ -94,7 +98,7 @@ int Servo::getCurrentAngle()
-
+ 
  bool Servo::isMoving()
  {
 -    return _angle_anim.done() == false || is_moving_impl();
 +    return gestureRunning() || _angle_anim.done() == false || is_moving_impl();
  }
-
+ 
  void Servo::apply_default_spring_options()
 @@ -107,6 +111,10 @@ void Servo::apply_default_spring_options()
-
+ 
  void Servo::update_angle_anim_target(int angle)
  {
 +    if (gestureRunning()) {
@@ -1601,10 +1660,10 @@ index cfbefe0..6472505 100644
 +        stop_motion_at_angle(_last_command);
 +    }
      angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
-
+ 
      if (_auto_angle_sync_enabled) {
 @@ -118,11 +126,137 @@ void Servo::update_angle_anim_target(int angle)
-
+ 
  void Servo::stop_motion_at_angle(int angle)
  {
 +    if (gestureRunning()) {
@@ -1614,7 +1673,7 @@ index cfbefe0..6472505 100644
      _angle_anim.teleport(angle);
      _snap_to_target_on_rest = false;
  }
-
+ 
 +std::string_view Servo::startGesture(int id, bool nod)
 +{
 +    if (id == _gesture_id) return _gesture_state;
@@ -1742,7 +1801,7 @@ index cfbefe0..6472505 100644
  {
      speed = uitk::clamp(speed, 0, 1000);
 diff --git a/firmware/main/stackchan/motion/servo.h b/firmware/main/stackchan/motion/servo.h
-index f621c64..09ec61d 100644
+index f621c64dd35fa63ef75b707a243fe1a6450c1f8d..09ec61d3679a882e01fc9511b0957b47cb120352 100644
 --- a/firmware/main/stackchan/motion/servo.h
 +++ b/firmware/main/stackchan/motion/servo.h
 @@ -7,6 +7,9 @@
@@ -1752,13 +1811,13 @@ index f621c64..09ec61d 100644
 +#include <array>
 +#include <optional>
 +#include <string_view>
-
+ 
  namespace stackchan::motion {
-
+ 
 @@ -30,6 +33,15 @@ public:
       */
      virtual void update();
-
+ 
 +    void setExternallyClocked() { _externally_clocked = true; }
 +
 +    // Angles use tenths of a degree. Native gestures require physical position feedback.
@@ -1795,16 +1854,16 @@ index f621c64..09ec61d 100644
 +    void write_gesture_angle(int angle);
 +    void finish_gesture(std::string_view state, int hold_angle);
  };
-
+ 
  }  // namespace stackchan::motion
 diff --git a/firmware/patches/xiaozhi-esp32.patch b/firmware/patches/xiaozhi-esp32.patch
-index 1bad4f5..8e1dcb2 100644
+index 1bad4f51c78e28af194daae348cb669d75b6fc30..9510b928d0d6bd61bf7c0e9b6c455fe3c42bc42b 100644
 --- a/firmware/patches/xiaozhi-esp32.patch
 +++ b/firmware/patches/xiaozhi-esp32.patch
 @@ -1,5 +1,5 @@
  diff --git a/main/application.cc b/main/application.cc
 -index 31de205..50096d8 100644
-+index 31de205..4163119 100644
++index 31de2051456cbea1be06d338ebb5c04df7966fe3..0369b9c6d10c19fb4ef7c9d234ffe00f2fa93a0e 100644
  --- a/main/application.cc
  +++ b/main/application.cc
  @@ -1,4 +1,5 @@
@@ -1851,7 +1910,8 @@ index 1bad4f5..8e1dcb2 100644
 +         auto display = board.GetDisplay();
 +-        display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
 ++        display->SetStatus(Lang::Strings::CONNECTING);
-+ 
+  
+-         // No new version, mark the current version as valid
 +         auto check = ota_->CheckVersion();
 +         if (!check) {
 +@@ -468,7 +474,7 @@ void Application::CheckNewVersion() {
@@ -1874,18 +1934,26 @@ index 1bad4f5..8e1dcb2 100644
 ++            ESP_LOGI(TAG, "Skipping startup firmware update to %s. Use Setup to update manually.",
 ++                     ota_->GetFirmwareVersion().c_str());
 +         }
-  
--         // No new version, mark the current version as valid
++ 
 +-        // No new version, mark the current version as valid
           ota_->MarkCurrentVersionValid();
  -        if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
  +        if (ota_->RequiresAppBinding()) {
-@@ -39,7 +90,25 @@ index 31de205..50096d8 100644
+@@ -39,7 +90,34 @@ index 31de205..50096d8 100644
           }
   
           // This will block the loop until the activation is done or timeout
 -@@ -725,30 +730,6 @@ void Application::InitializeProtocol() {
-+@@ -570,6 +576,7 @@ void Application::InitializeProtocol() {
++@@ -533,8 +539,6 @@ void Application::InitializeProtocol() {
++     auto display = board.GetDisplay();
++     auto codec = board.GetAudioCodec();
++ 
++-    display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
++-
++     if (ota_->HasMqttConfig()) {
++         protocol_ = std::make_unique<MqttProtocol>();
++     } else if (ota_->HasWebsocketConfig()) {
++@@ -570,6 +574,7 @@ void Application::InitializeProtocol() {
 +     protocol_->OnAudioChannelClosed([this, &board]() {
 +         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
 +         Schedule([this]() {
@@ -1893,7 +1961,7 @@ index 1bad4f5..8e1dcb2 100644
 +             auto display = Board::GetInstance().GetDisplay();
 +             display->SetChatMessage("system", "");
 +             SetDeviceState(kDeviceStateIdle);
-+@@ -623,6 +630,9 @@ void Application::InitializeProtocol() {
++@@ -623,6 +628,9 @@ void Application::InitializeProtocol() {
 +             }
 +             if (strcmp(state->valuestring, "start") == 0) {
 +                 Schedule([this]() {
@@ -1903,33 +1971,33 @@ index 1bad4f5..8e1dcb2 100644
 +                     aborted_ = false;
 +                     SetDeviceState(kDeviceStateSpeaking);
 +                 });
-+@@ -725,30 +735,6 @@ void Application::InitializeProtocol() {
++@@ -725,30 +733,6 @@ void Application::InitializeProtocol() {
       protocol_->Start();
   }
   
-@@ -70,7 +139,7 @@ index 31de205..50096d8 100644
+@@ -70,7 +148,7 @@ index 31de205..50096d8 100644
   void Application::Alert(const char* status, const char* message, const char* emotion,
                           const std::string_view& sound) {
       ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
 -@@ -833,6 +814,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
-+@@ -833,6 +819,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
++@@ -833,6 +817,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
           if (!protocol_->OpenAudioChannel()) {
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error)
-@@ -78,7 +147,7 @@ index 31de205..50096d8 100644
+@@ -78,7 +156,7 @@ index 31de205..50096d8 100644
               SetDeviceState(kDeviceStateIdle);
               return;
           }
 -@@ -970,6 +952,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
-+@@ -970,6 +957,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
++@@ -970,6 +955,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
               // Return to idle so the device is not stuck in the connecting
               // state (not every failure path reports a network error), and
               // wake word detection is re-enabled by the idle state handler.
-@@ -86,11 +155,196 @@ index 31de205..50096d8 100644
+@@ -86,11 +164,196 @@ index 31de205..50096d8 100644
               SetDeviceState(kDeviceStateIdle);
               return;
           }
-+@@ -1014,7 +1002,7 @@ void Application::HandleStateChangedEvent() {
++@@ -1014,7 +1000,7 @@ void Application::HandleStateChangedEvent() {
 +                 display->SetStatus(Lang::Strings::STANDBY);
 +                 display->ClearChatMessages();  // Clear messages first
 +                 display->SetEmotion(
@@ -1938,7 +2006,7 @@ index 1bad4f5..8e1dcb2 100644
 +             }
 +             audio_service_.EnableVoiceProcessing(false);
 +             audio_service_.EnableWakeWordDetection(true);
-+@@ -1025,6 +1013,7 @@ void Application::HandleStateChangedEvent() {
++@@ -1025,6 +1011,7 @@ void Application::HandleStateChangedEvent() {
 +             display->SetChatMessage("system", "");
 +             break;
 +         case kDeviceStateListening:
@@ -1946,7 +2014,7 @@ index 1bad4f5..8e1dcb2 100644
 +             display->SetStatus(Lang::Strings::LISTENING);
 +             display->SetEmotion("neutral");
 + 
-+@@ -1055,6 +1044,7 @@ void Application::HandleStateChangedEvent() {
++@@ -1055,6 +1042,7 @@ void Application::HandleStateChangedEvent() {
 +             break;
 +         case kDeviceStateNotifying:
 +             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1954,7 +2022,7 @@ index 1bad4f5..8e1dcb2 100644
 +             audio_service_.EnableVoiceProcessing(false);
 +             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
 +             break;
-+@@ -1098,6 +1088,99 @@ void Application::ConfigureWakeWordForListening() {
++@@ -1098,6 +1086,99 @@ void Application::ConfigureWakeWordForListening() {
 + #endif
 + }
 + 
@@ -2054,7 +2122,7 @@ index 1bad4f5..8e1dcb2 100644
 + void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
 +     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
 +         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
-+@@ -1145,6 +1228,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
++@@ -1145,6 +1226,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
 + }
 + 
 + void Application::StopNotification() {
@@ -2067,7 +2135,7 @@ index 1bad4f5..8e1dcb2 100644
 +     auto& board = Board::GetInstance();
  diff --git a/main/application.h b/main/application.h
 -index f2b9a00..68f01d1 100644
-+index f2b9a00..9d88dee 100644
++index f2b9a00296fb49a588cfc2eaa5b75b80233f740e..9d88dee09c02f438311a9b76ff8340f7f07e4e79 100644
  --- a/main/application.h
  +++ b/main/application.h
 -@@ -180,7 +180,6 @@ private:
@@ -2124,12 +2192,12 @@ index 1bad4f5..8e1dcb2 100644
       void CheckAssetsVersion();
       void CheckNewVersion();
       void InitializeProtocol();
-@@ -98,8 +352,68 @@ index f2b9a00..68f01d1 100644
+@@ -98,8 +361,68 @@ index f2b9a00..68f01d1 100644
       void SetListeningMode(ListeningMode mode);
       ListeningMode GetDefaultListeningMode() const;
       
 +diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-+index 7f7582b..65d7aaf 100644
++index 7f7582b5e0c75590fb324b87c72f6ce75395d8de..65d7aaf5eaeed9e0befad4211bbb2c287ef3c016 100644
 +--- a/main/audio/audio_service.cc
 ++++ b/main/audio/audio_service.cc
 +@@ -1,6 +1,7 @@
@@ -2137,13 +2205,13 @@ index 1bad4f5..8e1dcb2 100644
 + #include <esp_log.h>
 + #include <cstring>
 ++#include <stackchan/lipsync/viseme.h>
-+
++ 
 + #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
 +     (esp_ae_rate_cvt_cfg_t) {                                                                \
 +@@ -160,14 +161,15 @@ void AudioService::Start() {
 +         "audio_output", 2048, this, 4, &audio_output_task_handle_);
 + #endif
-+
++ 
 +-    /* Start the opus codec task */
 ++    /* Start the opus codec task. It runs above StackChan's display and motion tasks (priority 3)
 ++       so that face redraws cannot starve playback; it needs only a few ms per frame. */
@@ -2156,28 +2224,28 @@ index 1bad4f5..8e1dcb2 100644
 +-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
 ++        "opus_codec", 2048 * 12, this, 4, &opus_codec_task_handle_);
 + }
-+
++ 
 + void AudioService::Stop() {
 +@@ -348,6 +350,9 @@ void AudioService::AudioOutputTask() {
 +             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
 +         }
-+
++ 
 ++        // Saga lip-sync: tell the face which mouth poses this frame carries, as its samples go to the speaker.
 ++        stackchan::lipsync::Visemes().Play(
 ++            task.visemes, 1'000'000LL * task.pcm.size() / codec_->output_sample_rate(), esp_timer_get_time());
 +         codec_->OutputData(task.pcm);
-+
++ 
 +         /* Update the last output time */
 +@@ -405,6 +410,7 @@ void AudioService::OpusCodecTask() {
 +             task.timestamp = packet->timestamp;
 +             task.playback_id = packet->playback_id;
 +             task.media_position_ms = packet->media_position_ms;
 ++            task.visemes = packet->visemes;
-+
++ 
 +             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
 +             bool decoded = false;
 +diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-+index f8b510f..aedf3df 100644
++index f8b510f62597a92933d8debf37d2c83f5f8157bc..aedf3dfdca21faefb353b09fc726be9a19ae6af0 100644
 +--- a/main/audio/audio_service.h
 ++++ b/main/audio/audio_service.h
 +@@ -101,6 +101,7 @@ struct AudioTask {
@@ -2186,15 +2254,15 @@ index 1bad4f5..8e1dcb2 100644
 +     uint32_t media_position_ms = 0;
 ++    uint16_t visemes = 0xFFFF;
 + };
-+
++ 
 + struct DebugStatistics {
  diff --git a/main/boards/common/esp_video.cc b/main/boards/common/esp_video.cc
 -index 2f31a49..4cf6f63 100644
-+index 2f31a49..9ddb972 100644
++index 2f31a49aed993a033ecd20c40a70b8df78ca16c4..9ddb972718a6510a1afdb8eed71ddab8d20d2110 100644
  --- a/main/boards/common/esp_video.cc
  +++ b/main/boards/common/esp_video.cc
  @@ -1,6 +1,7 @@
-@@ -110,39 +424,41 @@ index 2f31a49..4cf6f63 100644
+@@ -110,39 +433,41 @@ index 2f31a49..4cf6f63 100644
   #include <errno.h>
   #include <fcntl.h>
   #include <sys/ioctl.h>
@@ -2239,14 +2307,14 @@ index 1bad4f5..8e1dcb2 100644
 -         encoder_thread_.join();
 -     }
 -@@ -422,7 +432,7 @@ bool EspVideo::Capture() {
-+
++ 
 +     if (!streaming_on_ || video_fd_ < 0) {
 +         ESP_LOGE(TAG, "Capture failed: camera did not initialize (streaming_on_=%d, video_fd_=%d)",
 +@@ -422,7 +428,7 @@ bool EspVideo::Capture() {
           return false;
       }
   
-@@ -151,7 +467,7 @@ index 2f31a49..4cf6f63 100644
+@@ -151,7 +476,7 @@ index 2f31a49..4cf6f63 100644
           struct v4l2_buffer buf = {};
           buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
           buf.memory = V4L2_MEMORY_MMAP;
@@ -2255,7 +2323,7 @@ index 1bad4f5..8e1dcb2 100644
               ESP_LOGE(TAG, "VIDIOC_DQBUF failed");
               return false;
           }
-@@ -160,7 +476,7 @@ index 2f31a49..4cf6f63 100644
+@@ -160,7 +485,7 @@ index 2f31a49..4cf6f63 100644
               // 保存帧副本到PSRAM
               if (frame_.data) {
                   heap_caps_free(frame_.data);
@@ -2264,7 +2332,7 @@ index 1bad4f5..8e1dcb2 100644
           }
       }
   
-@@ -170,9 +486,31 @@ index 2f31a49..4cf6f63 100644
+@@ -170,9 +495,31 @@ index 2f31a49..4cf6f63 100644
       // 显示预览图片
       auto display = Board::GetInstance().GetDisplay();
       if (display != nullptr) {
@@ -2274,7 +2342,7 @@ index 1bad4f5..8e1dcb2 100644
 +@@ -922,87 +931,57 @@ bool EspVideo::SetVFlip(bool enabled) {
 +     return true;
 + }
-+
++ 
 +-/**
 +- * @brief 将摄像头捕获的图像发送到远程服务器进行AI分析和解释
 +- *
@@ -2299,7 +2367,7 @@ index 1bad4f5..8e1dcb2 100644
   std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
  +    std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
  +    if (!frame_.data || frame_.len == 0)
-@@ -180,10 +518,14 @@ index 2f31a49..4cf6f63 100644
+@@ -180,10 +527,14 @@ index 2f31a49..4cf6f63 100644
       if (explain_url_.empty()) {
           return std::unexpected("Image explain URL or token is not set");
       }
@@ -2317,7 +2385,7 @@ index 1bad4f5..8e1dcb2 100644
  -    // We spawn a thread to encode the image to JPEG using optimized encoder (cost about 500ms and
  -    // 8KB SRAM)
  -    encoder_thread_ = std::thread([this, jpeg_queue]() {
-@@ -201,6 +543,34 @@ index 2f31a49..4cf6f63 100644
+@@ -201,6 +552,34 @@ index 2f31a49..4cf6f63 100644
  -                    if (chunk.data == nullptr) {
  -                        ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
  -                        chunk.len = 0;
@@ -2352,7 +2420,7 @@ index 1bad4f5..8e1dcb2 100644
  +    auto log_memory = [](const char* stage) {
  +        constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
  +        ESP_LOGI(
-@@ -211,108 +581,47 @@ index 2f31a49..4cf6f63 100644
+@@ -211,108 +590,47 @@ index 2f31a49..4cf6f63 100644
  +            static_cast<unsigned>(heap_caps_get_minimum_free_size(internal)),
  +            static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
  +            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
@@ -2459,7 +2527,7 @@ index 1bad4f5..8e1dcb2 100644
  +    }
  +    log_memory("http_open");
 -+
-+
++ 
       auto network = Board::GetInstance().GetNetwork();
       auto http = network->CreateHttp(3);
  +    if (!http) {
@@ -2481,7 +2549,7 @@ index 1bad4f5..8e1dcb2 100644
           return std::unexpected("Failed to connect to explain URL");
       }
  +    log_memory("http_connected");
-@@ -325,16 +634,66 @@ index 2f31a49..4cf6f63 100644
+@@ -325,16 +643,66 @@ index 2f31a49..4cf6f63 100644
               return true;
           }
           return false;
@@ -2504,7 +2572,7 @@ index 1bad4f5..8e1dcb2 100644
           }
 -         total_sent += chunk.len;
       }
-+
++ 
 +-    // 第三块：JPEG数据
 +-    size_t total_sent = 0;
 +-    bool saw_terminator = false;
@@ -2553,7 +2621,7 @@ index 1bad4f5..8e1dcb2 100644
           return std::unexpected("Failed to upload photo");
       }
   
-@@ -354,7 +713,7 @@ index 2f31a49..4cf6f63 100644
+@@ -354,7 +722,7 @@ index 2f31a49..4cf6f63 100644
  +            if (result.empty())
  +                return std::unexpected("Empty image service response");
  +            ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
@@ -2562,12 +2630,12 @@ index 1bad4f5..8e1dcb2 100644
  +            return result;
  +        }
  +        result.append(buffer, *count);
-@@ -371,27 +730,37 @@ index 2f31a49..4cf6f63 100644
+@@ -371,27 +739,37 @@ index 2f31a49..4cf6f63 100644
  +    return std::unexpected("Image service response timed out");
   }
  diff --git a/main/boards/common/esp_video.h b/main/boards/common/esp_video.h
 -index f36d26a..0f3f383 100644
-+index f36d26a..70a5179 100644
++index f36d26a85e8dd69514e06ba7314c63a2f7a2a7bd..70a51799ec3e56779e58b0d1d3ab59ffa7781478 100644
  --- a/main/boards/common/esp_video.h
  +++ b/main/boards/common/esp_video.h
 -@@ -3,6 +3,7 @@
@@ -2582,15 +2650,14 @@ index 1bad4f5..8e1dcb2 100644
   
 -@@ -19,7 +20,7 @@ struct JpegChunk {
 - };
-- 
 + #include <freertos/FreeRTOS.h>
 +-#include <freertos/queue.h>
 ++#include <freertos/task.h>
-+
++ 
 + #include "camera.h"
 + #include "esp_video_init.h"
 + #include "jpg/image_to_jpeg.h"
-+
+  
 +-struct JpegChunk {
 +-    uint8_t* data;
 +-    size_t len;
@@ -2607,7 +2674,7 @@ index 1bad4f5..8e1dcb2 100644
           uint16_t height = 0;
           v4l2_pix_fmt_t format = 0;
       } frame_;
-@@ -402,6 +771,14 @@ index f36d26a..0f3f383 100644
+@@ -402,8 +780,16 @@ index f36d26a..0f3f383 100644
       v4l2_pix_fmt_t sensor_format_ = 0;
   #ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
       uint16_t sensor_width_ = 0;
@@ -2616,22 +2683,34 @@ index 1bad4f5..8e1dcb2 100644
 +     std::string explain_url_;
 +     std::string explain_token_;
 +-    std::thread encoder_thread_;
-+
++ 
 + public:
 +     EspVideo(const esp_video_init_config_t& config);
  diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
- index 9d1ff25..a94807f 100644
+-index 9d1ff25..a94807f 100644
++index 9d1ff2575f12c77082081413b6a844ba3d9ce7e0..a94807fe8aa657e3a1390cfa7ffc5fc288f658ba 100644
  --- a/main/boards/common/i2c_device.cc
-@@ -426,6 +803,21 @@ index f20185a..2c339f8 100644
+ +++ b/main/boards/common/i2c_device.cc
+ @@ -52,3 +52,7 @@ esp_err_t I2cDevice::ResetBus(const char* reason) {
+@@ -415,7 +801,7 @@ index 9d1ff25..a94807f 100644
+ +    return i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, length, 100);
+ +}
+ diff --git a/main/boards/common/i2c_device.h b/main/boards/common/i2c_device.h
+-index f20185a..2c339f8 100644
++index f20185ae1980be3f4bbf50927e7e04d9c6a8eac7..2c339f8569b6fc5b433a0f28c84323ef7c4b4aaa 100644
+ --- a/main/boards/common/i2c_device.h
+ +++ b/main/boards/common/i2c_device.h
+ @@ -15,6 +15,7 @@ protected:
+@@ -426,8 +812,23 @@ index f20185a..2c339f8 100644
       void ReadRegs(uint8_t reg, uint8_t* buffer, size_t length);
       esp_err_t ResetBus(const char* reason);
   };
 +diff --git a/main/boards/common/power_save_timer.cc b/main/boards/common/power_save_timer.cc
-+index 522e64c..c4b62a6 100644
++index 522e64c57759f23a630d556850140bc36a6470a3..c4b62a6b7e5f1d6220ed9e2bab66bc12060acdd0 100644
 +--- a/main/boards/common/power_save_timer.cc
 ++++ b/main/boards/common/power_save_timer.cc
 +@@ -61,6 +61,10 @@ void PowerSaveTimer::OnShutdownRequest(std::function<void()> callback) {
-+
++ 
 + void PowerSaveTimer::PowerSaveCheck() {
 +     auto& app = Application::GetInstance();
 ++    if (!in_sleep_mode_ && app.IsPlayingIdleBatteryReminder()) {
@@ -2642,14 +2721,35 @@ index 1bad4f5..8e1dcb2 100644
 +         ticks_ = 0;
 +         return;
  diff --git a/main/boards/common/wifi_board.h b/main/boards/common/wifi_board.h
- index 7ee973c..8de99db 100644
+-index 7ee973c..8de99db 100644
++index 7ee973c4b812db093a5b51823bd6545bd987f78b..8de99dbe163e60dd72fe6b942ded3906e4331698 100644
  --- a/main/boards/common/wifi_board.h
-@@ -538,6 +930,126 @@ index 4b034b4..1028e73 100644
+ +++ b/main/boards/common/wifi_board.h
+ @@ -29,7 +29,7 @@ protected:
+@@ -440,7 +841,7 @@ index 7ee973c..8de99db 100644
+      /**
+       * WiFi connection timeout callback
+ diff --git a/main/boards/m5stack/core-s3/cores3_audio_codec.cc b/main/boards/m5stack/core-s3/cores3_audio_codec.cc
+-index 84c4af6..97339c3 100644
++index 84c4af6118df4b257609043279baaff9dd3138f7..97339c300eccb32f57ad079ab17e9806f9d85fb6 100644
+ --- a/main/boards/m5stack/core-s3/cores3_audio_codec.cc
+ +++ b/main/boards/m5stack/core-s3/cores3_audio_codec.cc
+ @@ -1,20 +1,24 @@
+@@ -523,7 +924,7 @@ index 84c4af6..97339c3 100644
+ +    return written;
+  }
+ diff --git a/main/boards/m5stack/core-s3/cores3_audio_codec.h b/main/boards/m5stack/core-s3/cores3_audio_codec.h
+-index 4b034b4..1028e73 100644
++index 4b034b485c675c16db12b463ab1b05b90a9818a1..1028e73e1dbbf2fa6529b8088992137c3a867ce1 100644
+ --- a/main/boards/m5stack/core-s3/cores3_audio_codec.h
+ +++ b/main/boards/m5stack/core-s3/cores3_audio_codec.h
+ @@ -25,8 +25,9 @@ private:
+@@ -538,8 +939,128 @@ index 4b034b4..1028e73 100644
       virtual ~CoreS3AudioCodec();
   
       virtual void SetOutputVolume(int volume) override;
 +diff --git a/main/device_state_machine.cc b/main/device_state_machine.cc
-+index d81ed19..fa34389 100644
++index d81ed199db5209809720fad01127e84a472ab71b..fa34389d7613dc2d366d28b20a09d645b60e161b 100644
 +--- a/main/device_state_machine.cc
 ++++ b/main/device_state_machine.cc
 +@@ -85,8 +85,8 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
@@ -2673,7 +2773,7 @@ index 1bad4f5..8e1dcb2 100644
 +         case kDeviceStateFatalError:
 +             // Cannot transition out of fatal error
 +diff --git a/main/notify/notify_player.cc b/main/notify/notify_player.cc
-+index 312bc96..1803d5f 100644
++index 312bc96e899d43e46c3ac147cdcf6401a617d4e2..1803d5f83dd01115026a9d1e6a465b1de0473ad0 100644
 +--- a/main/notify/notify_player.cc
 ++++ b/main/notify/notify_player.cc
 +@@ -9,6 +9,7 @@
@@ -2739,7 +2839,7 @@ index 1bad4f5..8e1dcb2 100644
 +                 uint32_t media_position_ms = 0;
 +                 bool packet_error = false;
 +diff --git a/main/notify/notify_player.h b/main/notify/notify_player.h
-+index eaf2796..bed5487 100644
++index eaf27968e868f4b44a8cfa544a85d494a5915f12..bed54872a0497f5dc3559593baf9d1037d5f3a21 100644
 +--- a/main/notify/notify_player.h
 ++++ b/main/notify/notify_player.h
 +@@ -22,11 +22,15 @@ public:
@@ -2769,14 +2869,26 @@ index 1bad4f5..8e1dcb2 100644
 +     uint32_t playback_id_ = 0;
 +     uint32_t last_playback_position_ms_ = 0;
  diff --git a/main/ota.cc b/main/ota.cc
- index 124d333..5d0c002 100644
+-index 124d333..5d0c002 100644
++index 124d33376b4974ca0b27736fa2dc53d7d23c1536..5d0c002f99b6414433792bf4049a6d5f259ef88e 100644
  --- a/main/ota.cc
-@@ -598,3 +1110,137 @@ index eda3fd7..ce17ee5 100644
+ +++ b/main/ota.cc
+ @@ -132,19 +132,12 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -566,7 +1087,7 @@ index 124d333..5d0c002 100644
+          if (cJSON_IsString(challenge)) {
+              activation_challenge_ = challenge->valuestring;
+ diff --git a/main/ota.h b/main/ota.h
+-index eda3fd7..ce17ee5 100644
++index eda3fd797ec02ab43f58c3c5889f9daa5d3f3e05..ce17ee5b288b43912ed3f135e2092f7c4d10ba21 100644
+ --- a/main/ota.h
+ +++ b/main/ota.h
+ @@ -21,7 +21,7 @@ public:
+@@ -598,3 +1119,137 @@ index eda3fd7..ce17ee5 100644
       bool has_serial_number_ = false;
       bool has_activation_challenge_ = false;
       std::string current_version_;
 +diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
-+index cfa0dd2..65f4594 100644
++index cfa0dd2fa01bf878efade1d328224c0bd019e5b0..65f45948d05bccbee948696992e448ddad240aa9 100644
 +--- a/main/protocols/protocol.h
 ++++ b/main/protocols/protocol.h
 +@@ -14,6 +14,7 @@ struct AudioStreamPacket {
@@ -2785,10 +2897,10 @@ index 1bad4f5..8e1dcb2 100644
 +     std::vector<uint8_t> payload;
 ++    uint16_t visemes = 0xFFFF;  // Saga lip-sync: the frame's three mouth poses, if the server sent them
 + };
-+
++ 
 + struct BinaryProtocol2 {
 +diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
-+index e0e3df9..b22b38f 100644
++index e0e3df9d1fbe1e0c770cc0ed1c14fee895c5e729..b22b38f1db7372e6b40b2c9e9a7f2a211618fe0c 100644
 +--- a/main/protocols/websocket_protocol.cc
 ++++ b/main/protocols/websocket_protocol.cc
 +@@ -9,9 +9,12 @@
@@ -2796,28 +2908,28 @@ index 1bad4f5..8e1dcb2 100644
 + #include <cstring>
 + #include "assets/lang_config.h"
 ++#include <stackchan/lipsync/viseme.h>
-+
++ 
 + #define TAG "WS"
-+
++ 
 ++using stackchan::lipsync::Visemes;
 ++
 + WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
-+
++ 
 + WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
 +@@ -73,6 +76,7 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
-+
++ 
 + void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
 +     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
 ++    Visemes().SetEnabled(false);
 +     websocket_.reset();
 + }
-+
++ 
 +@@ -86,6 +90,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
 +     }
-+
++ 
 +     error_occurred_ = false;
 ++    Visemes().SetEnabled(false);  // until this server's hello offers lip-sync again
-+
++ 
 +     auto network = Board::GetInstance().GetNetwork();
 +     websocket_ = network->CreateWebSocket(1);
 +@@ -108,34 +113,37 @@ bool WebsocketProtocol::OpenAudioChannel() {
@@ -2882,7 +2994,7 @@ index 1bad4f5..8e1dcb2 100644
 +             }
 +         } else {
 +@@ -160,6 +168,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
-+
++ 
 +     websocket_->OnDisconnected([this]() {
 +         ESP_LOGI(TAG, "Websocket disconnected");
 ++        Visemes().SetEnabled(false);
@@ -2900,7 +3012,7 @@ index 1bad4f5..8e1dcb2 100644
 +@@ -239,6 +249,11 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
 +         ESP_LOGI(TAG, "Session ID: %s", session_id_.c_str());
 +     }
-+
++ 
 ++    // Only a server that echoes the feature sends mouth poses ahead of each frame's Opus data.
 ++    auto visemes = cJSON_GetObjectItem(cJSON_GetObjectItem(root, "features"), "saga_viseme_v1");
 ++    Visemes().SetEnabled(cJSON_IsTrue(visemes));
@@ -2910,7 +3022,7 @@ index 1bad4f5..8e1dcb2 100644
 +     if (cJSON_IsObject(audio_params)) {
 +         auto sample_rate = cJSON_GetObjectItem(audio_params, "sample_rate");
 diff --git a/firmware/sdkconfig.defaults b/firmware/sdkconfig.defaults
-index e0b4d51..99393fa 100644
+index e0b4d516893a8067459327540d37c5c4ef94f592..99393fa92690b6a77b310e8351acb02e0483c758 100644
 --- a/firmware/sdkconfig.defaults
 +++ b/firmware/sdkconfig.defaults
 @@ -30,6 +30,7 @@ CONFIG_SPIRAM=y
@@ -2922,7 +3034,7 @@ index e0b4d51..99393fa 100644
  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
  CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 diff --git a/firmware/tests/CMakeLists.txt b/firmware/tests/CMakeLists.txt
-index df2ecb5..94a39eb 100644
+index df2ecb5341eeec8ee573c290365eb3d49187f3ef..94a39ebd747038cd7b6045a27dd1349042afc5b1 100644
 --- a/firmware/tests/CMakeLists.txt
 +++ b/firmware/tests/CMakeLists.txt
 @@ -16,3 +16,27 @@ target_include_directories(motion_math_test PRIVATE
@@ -2955,7 +3067,7 @@ index df2ecb5..94a39eb 100644
 +endif()
 diff --git a/firmware/tests/battery_warnings_test.cpp b/firmware/tests/battery_warnings_test.cpp
 new file mode 100644
-index 0000000..300525c
+index 0000000000000000000000000000000000000000..300525cc511c59088a3aafc390e504b3667592ca
 --- /dev/null
 +++ b/firmware/tests/battery_warnings_test.cpp
 @@ -0,0 +1,61 @@
@@ -3022,7 +3134,7 @@ index 0000000..300525c
 +}
 diff --git a/firmware/tests/head_gesture_test.cpp b/firmware/tests/head_gesture_test.cpp
 new file mode 100644
-index 0000000..484fc6e
+index 0000000000000000000000000000000000000000..484fc6ebd5ae219a549d77e1940f0ae285316f18
 --- /dev/null
 +++ b/firmware/tests/head_gesture_test.cpp
 @@ -0,0 +1,309 @@
@@ -3337,7 +3449,7 @@ index 0000000..484fc6e
 +}
 diff --git a/firmware/tests/lipsync_test.cpp b/firmware/tests/lipsync_test.cpp
 new file mode 100644
-index 0000000..95b3ca0
+index 0000000000000000000000000000000000000000..95b3ca0a8b6135fbd7e5bfa69b2d28bd8f5ebe1e
 --- /dev/null
 +++ b/firmware/tests/lipsync_test.cpp
 @@ -0,0 +1,262 @@
@@ -3605,7 +3717,7 @@ index 0000000..95b3ca0
 +}
 diff --git a/firmware/tests/stubs/hal/hal.h b/firmware/tests/stubs/hal/hal.h
 new file mode 100644
-index 0000000..c421a51
+index 0000000000000000000000000000000000000000..c421a516d1d6b2c73b639353f89590301d379994
 --- /dev/null
 +++ b/firmware/tests/stubs/hal/hal.h
 @@ -0,0 +1,12 @@
@@ -3621,3 +3733,54 @@ index 0000000..c421a51
 +    static TestHal hal;
 +    return hal;
 +}
+diff --git a/tools/verify_saga_image.py b/tools/verify_saga_image.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6e8152146c7570613999325c77dfe43bf264960
+--- /dev/null
++++ b/tools/verify_saga_image.py
+@@ -0,0 +1,45 @@
++"""Check a StackChan application image before flashing. Run with ESP-IDF's Python."""
++
++import argparse
++import hashlib
++import struct
++from pathlib import Path
++
++from esptool.bin_image import LoadFirmwareImage
++from esptool.util import FatalError
++
++
++# The first robot-tested build with both voice fixes predates the embedded profile.
++TESTED_IMAGE = "fc3c3d5ce3d5c06e5ea975e2a2f8d5fd7278d3af21e873b8657c31ba2fb232b7"
++VOICE_PROFILE = b"stackchan-saga-voice-v1\0"
++
++
++def verify(path):
++    data = path.read_bytes()
++    try:
++        image = LoadFirmwareImage("esp32s3", data)
++    except (FatalError, struct.error, TypeError) as exc:
++        raise ValueError("Invalid or truncated ESP32-S3 image") from exc
++    if image.chip_id != image.ROM_LOADER.IMAGE_CHIP_ID or not image.segments:
++        raise ValueError("Expected an ESP32-S3 application image")
++    desc = image.segments[0].data
++    if desc[:4] != bytes.fromhex("3254cdab") or desc[48:80].rstrip(b"\0") != b"stack-chan":
++        raise ValueError("Expected the StackChan application")
++    if (not image.append_digest or image.stored_digest != image.calc_digest
++            or image.checksum != image.calculate_checksum()):
++        raise ValueError("Firmware image failed its integrity check")
++    digest = hashlib.sha256(data).hexdigest()
++    if digest != TESTED_IMAGE and not any(VOICE_PROFILE in segment.data for segment in image.segments):
++        raise ValueError("Unrecognized Saga voice build. Rebuild from firmware/ before flashing.")
++    return digest
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("image", type=Path)
++    args = parser.parse_args()
++    try:
++        digest = verify(args.image)
++    except (OSError, ValueError) as exc:
++        parser.exit(1, f"{args.image}: {exc}\n")
++    print(f"Verified Saga voice firmware  {digest}  {args.image}")

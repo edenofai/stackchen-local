@@ -30,7 +30,7 @@ def verify(path):
         raise ValueError("Firmware image failed its integrity check")
     digest = hashlib.sha256(data).hexdigest()
     if digest != TESTED_IMAGE and not any(VOICE_PROFILE in segment.data for segment in image.segments):
-        raise ValueError("Unrecognized Saga voice build. Rebuild from the current Saga patch before flashing.")
+        raise ValueError("Unrecognized Saga voice build. Rebuild from firmware/ before flashing.")
     return digest
 
 
