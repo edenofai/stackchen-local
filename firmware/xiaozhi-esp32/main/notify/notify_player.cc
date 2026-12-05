@@ -9,6 +9,7 @@
 
 #include "board.h"
 #include "http.h"
+#include "system_info.h"
 #include "ogg_demuxer.h"
 
 namespace {
@@ -29,7 +30,7 @@ NotifyPlayer::~NotifyPlayer() { Stop(); }
 
 bool NotifyPlayer::Start(std::string audio_url, std::vector<NotifySubtitle> subtitles,
                          uint32_t playback_id, SubtitleCallback subtitle_callback,
-                         FinishedCallback finished_callback) {
+                         FinishedCallback finished_callback, ReadyCallback ready, std::string bearer) {
     if (playback_id == 0 || !IsSupportedUrl(audio_url)) {
         return false;
     }
@@ -45,6 +46,8 @@ bool NotifyPlayer::Start(std::string audio_url, std::vector<NotifySubtitle> subt
             return false;
         }
         audio_url_ = std::move(audio_url);
+        ready_ = std::move(ready);
+        bearer_ = std::move(bearer);
         subtitles_ = std::move(subtitles);
         displayed_text_.clear();
         subtitle_callback_ = std::move(subtitle_callback);
@@ -172,24 +175,32 @@ void NotifyPlayer::WorkerEntry(void* arg) {
 }
 
 void NotifyPlayer::WorkerTask() {
-    std::string audio_url;
+    std::string audio_url, bearer;
+    ReadyCallback ready;
     uint32_t playback_id = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         audio_url = audio_url_;
+        bearer = std::move(bearer_);
+        ready = std::move(ready_);
         playback_id = playback_id_;
     }
 
     bool success = false;
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
     if (http) {
-        http->SetTimeout(kHttpTimeoutMs);
+        http->SetTimeout(ready ? 50000 : kHttpTimeoutMs);
+        if (ready) {
+            http->SetHeader("Authorization", bearer);
+            http->SetHeader("Device-Id", SystemInfo::GetMacAddress());
+        }
         http->SetHeader("Accept", "audio/ogg, application/ogg");
         http->SetHeader("Accept-Encoding", "identity");
         auto opened = http->Open("GET", audio_url);
         if (opened) {
             auto status = http->GetStatusCode();
-            if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
+            const bool granted = status && !IsCancelled(playback_id) && (!ready || ready(playback_id, *status));
+            if (granted && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
                 auto demuxer = std::make_unique<OggDemuxer>();
                 uint32_t media_position_ms = 0;
                 bool packet_error = false;

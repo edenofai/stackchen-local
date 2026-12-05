@@ -25,7 +25,7 @@ private:
     esp_timer_handle_t preview_timer_                = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
 
-    void CreateIdleMotionModifier();
+    void SetIdleModifiers(bool idle);
 
 protected:
     virtual bool Lock(int timeout_ms = 0) override;

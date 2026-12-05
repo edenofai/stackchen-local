@@ -85,8 +85,8 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == kDeviceStateListening;
 
         case kDeviceStateListening:
-            // Can go to speaking or idle
-            return to == kDeviceStateSpeaking ||
+            // A prepared battery notification can take a quiet gap.
+            return to == kDeviceStateSpeaking || to == kDeviceStateNotifying ||
                    to == kDeviceStateIdle;
 
         case kDeviceStateSpeaking:
@@ -95,7 +95,7 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == kDeviceStateIdle;
 
         case kDeviceStateNotifying:
-            return to == kDeviceStateIdle;
+            return to == kDeviceStateIdle || to == kDeviceStateListening;
 
         case kDeviceStateFatalError:
             // Cannot transition out of fatal error

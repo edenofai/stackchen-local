@@ -61,6 +61,10 @@ void PowerSaveTimer::OnShutdownRequest(std::function<void()> callback) {
 
 void PowerSaveTimer::PowerSaveCheck() {
     auto& app = Application::GetInstance();
+    if (!in_sleep_mode_ && app.IsPlayingIdleBatteryReminder()) {
+        ++ticks_;  // Keep idle time, but let the sentence finish before sleeping or shutting down.
+        return;
+    }
     if (!in_sleep_mode_ && !app.CanEnterSleepMode()) {
         ticks_ = 0;
         return;

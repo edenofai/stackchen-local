@@ -17,8 +17,17 @@ void Motion::init()
 
 void Motion::update()
 {
+    std::unique_lock lock(_head_update_mutex, std::try_to_lock);
+    if (!lock) return;  // A still photo owns the head. Queued targets resume on the next tick.
     _yaw_servo->update();
     _pitch_servo->update();
+}
+
+std::unique_lock<std::mutex> Motion::tryHoldStillForPhoto()
+{
+    std::unique_lock lock(_head_update_mutex, std::try_to_lock);
+    if (!lock || isMoving()) return {};
+    return lock;
 }
 
 Servo& Motion::yawServo()

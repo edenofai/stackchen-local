@@ -334,6 +334,10 @@ idf_component_register(SRCS ${SOURCES}
                         smooth_ui_toolkit
                     )
 
+include("${CMAKE_CURRENT_LIST_DIR}/saga_voice.cmake")
+set_property(SOURCE hal/hal.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    SAGA_VOICE_PROFILE="stackchan-saga-voice-v1")
+
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
 target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
 

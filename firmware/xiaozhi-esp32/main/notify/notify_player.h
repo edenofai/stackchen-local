@@ -22,11 +22,15 @@ public:
     using SubtitleCallback = std::function<void(uint32_t playback_id, const std::string& text)>;
     using FinishedCallback = std::function<void(uint32_t playback_id, bool success)>;
 
+    // A generated reminder waits for the main task to grant the speaker after the HTTP reply arrives.
+    using ReadyCallback = std::function<bool(uint32_t playback_id, int http_status)>;
+
     explicit NotifyPlayer(AudioService& audio_service);
     ~NotifyPlayer();
 
     bool Start(std::string audio_url, std::vector<NotifySubtitle> subtitles, uint32_t playback_id,
-               SubtitleCallback subtitle_callback, FinishedCallback finished_callback);
+               SubtitleCallback subtitle_callback, FinishedCallback finished_callback, ReadyCallback ready = {},
+               std::string bearer = {});
     void Stop();
     void OnPlaybackProgress(uint32_t playback_id, uint32_t media_position_ms);
     void OnPlaybackDrained();
@@ -41,6 +45,8 @@ private:
     std::string displayed_text_;
     SubtitleCallback subtitle_callback_;
     FinishedCallback finished_callback_;
+    ReadyCallback ready_;
+    std::string bearer_;
     TaskHandle_t task_handle_ = nullptr;
     uint32_t playback_id_ = 0;
     uint32_t last_playback_position_ms_ = 0;

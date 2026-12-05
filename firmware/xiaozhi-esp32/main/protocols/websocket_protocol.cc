@@ -9,8 +9,11 @@
 #include <cJSON.h>
 #include <cstring>
 #include "assets/lang_config.h"
+#include <stackchan/lipsync/viseme.h>
 
 #define TAG "WS"
+
+using stackchan::lipsync::Visemes;
 
 WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
 
@@ -73,6 +76,7 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+    Visemes().SetEnabled(false);
     websocket_.reset();
 }
 
@@ -86,6 +90,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
     }
 
     error_occurred_ = false;
+    Visemes().SetEnabled(false);  // until this server's hello offers lip-sync again
 
     auto network = Board::GetInstance().GetNetwork();
     websocket_ = network->CreateWebSocket(1);
@@ -108,34 +113,37 @@ bool WebsocketProtocol::OpenAudioChannel() {
     websocket_->OnData([this](const char* data, size_t len, bool binary) {
         if (binary) {
             if (on_incoming_audio_ != nullptr) {
+                // With Saga lip-sync the frame's mouth poses lead the Opus data. A packet whose length
+                // or poses are wrong is dropped whole.
+                auto deliver = [this](const uint8_t* payload, size_t size, uint32_t timestamp) {
+                    uint16_t visemes = stackchan::lipsync::kNoVisemes;
+                    if (Visemes().enabled()) {
+                        if (!stackchan::lipsync::ParseVisemes(payload, size, visemes)) {
+                            return;
+                        }
+                        payload += 2;
+                        size -= 2;
+                    }
+                    auto packet = std::make_unique<AudioStreamPacket>(AudioStreamPacket{
+                        .sample_rate = server_sample_rate_,
+                        .frame_duration = server_frame_duration_,
+                        .timestamp = timestamp,
+                        .payload = std::vector<uint8_t>(payload, payload + size)});
+                    packet->visemes = visemes;
+                    on_incoming_audio_(std::move(packet));
+                };
                 if (version_ == 2) {
                     BinaryProtocol2* bp2 = (BinaryProtocol2*)data;
-                    bp2->version = ntohs(bp2->version);
-                    bp2->type = ntohs(bp2->type);
-                    bp2->timestamp = ntohl(bp2->timestamp);
-                    bp2->payload_size = ntohl(bp2->payload_size);
-                    auto payload = (uint8_t*)bp2->payload;
-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
-                        .sample_rate = server_sample_rate_,
-                        .frame_duration = server_frame_duration_,
-                        .timestamp = bp2->timestamp,
-                        .payload = std::vector<uint8_t>(payload, payload + bp2->payload_size)}));
+                    if (len >= sizeof(*bp2) && ntohl(bp2->payload_size) <= len - sizeof(*bp2)) {
+                        deliver(bp2->payload, ntohl(bp2->payload_size), ntohl(bp2->timestamp));
+                    }
                 } else if (version_ == 3) {
                     BinaryProtocol3* bp3 = (BinaryProtocol3*)data;
-                    bp3->type = bp3->type;
-                    bp3->payload_size = ntohs(bp3->payload_size);
-                    auto payload = (uint8_t*)bp3->payload;
-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
-                        .sample_rate = server_sample_rate_,
-                        .frame_duration = server_frame_duration_,
-                        .timestamp = 0,
-                        .payload = std::vector<uint8_t>(payload, payload + bp3->payload_size)}));
+                    if (len >= sizeof(*bp3) && ntohs(bp3->payload_size) <= len - sizeof(*bp3)) {
+                        deliver(bp3->payload, ntohs(bp3->payload_size), 0);
+                    }
                 } else {
-                    on_incoming_audio_(std::make_unique<AudioStreamPacket>(AudioStreamPacket{
-                        .sample_rate = server_sample_rate_,
-                        .frame_duration = server_frame_duration_,
-                        .timestamp = 0,
-                        .payload = std::vector<uint8_t>((uint8_t*)data, (uint8_t*)data + len)}));
+                    deliver((const uint8_t*)data, len, 0);
                 }
             }
         } else {
@@ -160,6 +168,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
 
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
+        Visemes().SetEnabled(false);
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
@@ -206,6 +215,7 @@ std::string WebsocketProtocol::GetHelloMessage() {
     cJSON_AddBoolToObject(features, "aec", true);
 #endif
     cJSON_AddBoolToObject(features, "mcp", true);
+    cJSON_AddBoolToObject(features, "saga_viseme_v1", true);
     cJSON_AddItemToObject(root, "features", features);
     AddTextFontCapabilities(root);
     cJSON_AddStringToObject(root, "transport", "websocket");
@@ -238,6 +248,11 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
         session_id_ = session_id->valuestring;
         ESP_LOGI(TAG, "Session ID: %s", session_id_.c_str());
     }
+
+    // Only a server that echoes the feature sends mouth poses ahead of each frame's Opus data.
+    auto visemes = cJSON_GetObjectItem(cJSON_GetObjectItem(root, "features"), "saga_viseme_v1");
+    Visemes().SetEnabled(cJSON_IsTrue(visemes));
+    ESP_LOGI(TAG, "Lip-sync: %s", cJSON_IsTrue(visemes) ? "on" : "off");
 
     auto audio_params = cJSON_GetObjectItem(root, "audio_params");
     if (cJSON_IsObject(audio_params)) {

@@ -348,8 +348,8 @@ private:
         bool charging            = false;
         bool discharging         = false;
         int battery_level        = 0;
-        bool status_valid        = false;
-        bool battery_level_valid = false;
+        int64_t status_us        = 0;
+        int64_t level_us         = 0;
     };
 
     i2c_master_bus_handle_t i2c_bus_;
@@ -363,6 +363,7 @@ private:
     hal_bridge::XiaozhiConfig_t xiaozhi_config_;
     std::mutex power_state_mutex_;
     PowerState power_state_;
+    bool reminder_sleeping_ = false;
     bool last_power_save_enabled_             = false;
     int64_t last_power_state_check_ms_        = 0;
     int64_t last_power_error_log_ms_          = 0;
@@ -398,15 +399,16 @@ private:
 
         {
             std::lock_guard<std::mutex> lock(power_state_mutex_);
+            const auto now = esp_timer_get_time();
             if (status_err == ESP_OK) {
                 power_state_.has_external_power = has_external_power;
                 power_state_.charging           = charging;
                 power_state_.discharging        = discharging;
-                power_state_.status_valid       = true;
+                power_state_.status_us          = now;
             }
             if (level_err == ESP_OK) {
-                power_state_.battery_level       = battery_level;
-                power_state_.battery_level_valid = true;
+                power_state_.battery_level      = battery_level;
+                power_state_.level_us           = now;
             }
         }
 
@@ -460,10 +462,18 @@ private:
 
         power_save_timer_ = new PowerSaveTimer(-1, seconds_to_sleep, seconds_to_shutdown);
         power_save_timer_->OnEnterSleepMode([this]() {
+            {
+                std::lock_guard<std::mutex> lock(power_state_mutex_);
+                reminder_sleeping_ = true;
+            }
             GetDisplay()->SetPowerSaveMode(true);
             // GetBacklight()->SetBrightness(10);
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            {
+                std::lock_guard<std::mutex> lock(power_state_mutex_);
+                reminder_sleeping_ = false;
+            }
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
         });
@@ -720,7 +730,7 @@ public:
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override
     {
         std::lock_guard<std::mutex> lock(power_state_mutex_);
-        if (!power_state_.status_valid || !power_state_.battery_level_valid) {
+        if (!power_state_.status_us || !power_state_.level_us) {
             return false;
         }
 
@@ -728,6 +738,16 @@ public:
         charging    = power_state_.charging;
         discharging = power_state_.discharging;
         return true;
+    }
+
+    hal_bridge::ReminderPower GetReminderPower()
+    {
+        std::lock_guard<std::mutex> lock(power_state_mutex_);
+        const auto oldest = esp_timer_get_time() - 2'500'000;
+        const bool status_fresh = power_state_.status_us && power_state_.status_us >= oldest;
+        const bool level_fresh = power_state_.level_us && power_state_.level_us >= oldest;
+        return {status_fresh && level_fresh ? power_state_.battery_level : -1,
+                status_fresh && power_state_.has_external_power, reminder_sleeping_};
     }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override
@@ -763,6 +783,11 @@ StackChanCamera* hal_bridge::board_get_camera()
     auto& board = Board::GetInstance();
     auto camera = (StackChanCamera*)board.GetCamera();
     return camera;
+}
+
+hal_bridge::ReminderPower hal_bridge::board_get_reminder_power()
+{
+    return static_cast<M5StackCoreS3Board&>(Board::GetInstance()).GetReminderPower();
 }
 
 int hal_bridge::board_get_battery_level()

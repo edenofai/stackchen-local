@@ -8,6 +8,7 @@
 #include <smooth_ui_toolkit.hpp>
 #include <uitk/short_namespace.hpp>
 #include <memory>
+#include <mutex>
 
 namespace stackchan::motion {
 
@@ -149,6 +150,7 @@ public:
     void lookAtPoint(float x, float y, float z, int speed = 500);
 
     bool isMoving();
+    std::unique_lock<std::mutex> tryHoldStillForPhoto();
     uitk::Vector2i getCurrentAngles();
     int getCurrentYawAngle();
     int getCurrentPitchAngle();
@@ -160,6 +162,7 @@ public:
     bool isModifyLocked();
 
 private:
+    std::mutex _head_update_mutex;
     std::unique_ptr<Servo> _yaw_servo;
     std::unique_ptr<Servo> _pitch_servo;
     bool _is_modify_locked = false;

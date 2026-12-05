@@ -12,6 +12,7 @@
 #include <memory>
 #include <functional>
 #include <cstdint>
+#include <atomic>
 #include <vector>
 
 #include "protocol.h"
@@ -20,6 +21,7 @@
 #include "device_state.h"
 #include "device_state_machine.h"
 #include "notify/notify_player.h"
+#include <hal/board/battery_warnings.h>
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -112,6 +114,7 @@ public:
     void WakeWordInvoke(const std::string& wake_word);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
+    bool IsPlayingIdleBatteryReminder() const { return battery_playing_from_idle_.load(); }
     void SendMcpMessage(const std::string& payload);
     void RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback);
     void SetAecMode(AecMode mode);
@@ -142,6 +145,13 @@ private:
     AudioService audio_service_;
     NotifyPlayer notify_player_;
     uint32_t notification_playback_id_ = 0;
+    uint32_t battery_request_id_ = 0;
+    uint32_t battery_reminders_played_ = 0;
+    hal_bridge::BatteryWarnings battery_warnings_;
+    int64_t battery_face_until_us_ = 0;
+    int64_t last_voice_us_ = 0;
+    bool battery_resume_listening_ = false;
+    std::atomic_bool battery_playing_from_idle_{false};  // also read by the power-save timer
     std::unique_ptr<Ota> ota_;
 
     std::function<void(const std::string&)> mcp_broadcast_callback_;
@@ -171,6 +181,10 @@ private:
     void ConfigureWakeWordForListening();
     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
     void StopNotification();
+    bool BatteryGap();
+    void CheckBatteryReminder();
+    bool BeginBatteryPlayback(uint32_t id, int status);
+    void EndBatteryReminder(bool resume);
     void HandleNotificationFinished(uint32_t playback_id, bool success);
 
     // Activation task (runs in background)

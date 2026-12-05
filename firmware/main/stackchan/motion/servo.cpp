@@ -5,6 +5,8 @@
  */
 #include "servo.h"
 #include <hal/hal.h>
+#include <algorithm>
+#include <cmath>
 
 using namespace uitk;
 
@@ -37,14 +39,18 @@ void Servo::init()
 
 void Servo::update()
 {
-    // Keep update in at most 50Hz
-    if (GetHAL().millis() - _last_tick < 20) {
+    // The 20 ms voice clock can wake early after jitter or a missed deadline.
+    const auto now = GetHAL().millis();
+    if (now - _last_tick < (_externally_clocked ? 10u : 20u)) {
         return;
     }
-    _last_tick = GetHAL().millis();
+    _last_tick = now;
+    if (gestureRunning()) {
+        update_gesture();
+    }
 
     // Apply animation
-    if (!_angle_anim.done()) {
+    else if (!_angle_anim.done()) {
         _angle_anim.updateWithDelta(0.02f);  // Fixed delta time for consistency
         set_angle_impl(static_cast<int>(_angle_anim.directValue()));
     }
@@ -55,13 +61,11 @@ void Servo::update()
         set_angle_impl(_angle_anim.end);
     }
 
-    // Auto release torque on rest
-    else if (_auto_torque_release_enabled && !isMoving()) {
-        if (GetHAL().millis() - _last_torque_check_tick > 200) {
-            if (getTorqueEnabled()) {
-                setTorqueEnabled(false);
-            }
-            _last_torque_check_tick = GetHAL().millis();
+    // Poll each servo at most every 250 ms for auto-release. Only a powered servo needs a motion read.
+    else if (_auto_torque_release_enabled && now - _last_torque_check_tick >= 250) {
+        _last_torque_check_tick = now;
+        if (getTorqueEnabled() && !isMoving()) {
+            setTorqueEnabled(false);
         }
     }
 }
@@ -94,7 +98,7 @@ int Servo::getCurrentAngle()
 
 bool Servo::isMoving()
 {
-    return _angle_anim.done() == false || is_moving_impl();
+    return gestureRunning() || _angle_anim.done() == false || is_moving_impl();
 }
 
 void Servo::apply_default_spring_options()
@@ -107,6 +111,10 @@ void Servo::apply_default_spring_options()
 
 void Servo::update_angle_anim_target(int angle)
 {
+    if (gestureRunning()) {
+        _gesture_state = "cancelled";
+        stop_motion_at_angle(_last_command);
+    }
     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
 
     if (_auto_angle_sync_enabled) {
@@ -118,9 +126,135 @@ void Servo::update_angle_anim_target(int angle)
 
 void Servo::stop_motion_at_angle(int angle)
 {
+    if (gestureRunning()) {
+        _gesture_state = "stalled";  // The hardware driver has tightened its travel limit.
+    }
     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
     _angle_anim.teleport(angle);
     _snap_to_target_on_rest = false;
+}
+
+std::string_view Servo::startGesture(int id, bool nod)
+{
+    if (id == _gesture_id) return _gesture_state;
+    if (gestureRunning()) return "busy";
+
+    _gesture_id = id;
+    int measured;
+    if (!readMeasuredAngle(measured) && !readMeasuredAngle(measured)) return _gesture_state = "no_feedback";
+
+    const int low = std::max(_angle_limit.x, nod ? 50 : -1280);
+    const int high = std::min(_angle_limit.y, nod ? 850 : 1280);
+    constexpr int span = 80;
+    if (high - low < span) return _gesture_state = "limited";
+    const int start = std::clamp(measured, low, high);
+    const int dip = start - low >= span ? start - span : start + span;
+    if (nod && dip > high) return _gesture_state = "limited";
+    const int first = nod ? dip : std::max(low, start - span);
+    const int second = nod ? start : std::min(high, start + span);
+
+    _waypoints[0] = measured;
+    _waypoint_count = 1;
+    auto append = [this](int angle) {
+        if (angle != _waypoints[_waypoint_count - 1]) _waypoints[_waypoint_count++] = angle;
+    };
+    for (int repeat = 0; repeat < kGestureRepeats; ++repeat) {
+        append(first);
+        append(second);
+    }
+    append(start);
+    _stroke = 1;
+    _frame = 0;
+    _last_command = measured;
+    _feedback_retry_since.reset();
+    stop_motion_at_angle(measured);
+    setTorqueEnabled(true);
+    return _gesture_state = "running";
+}
+
+std::string_view Servo::gestureStatus(int id, bool cancel)
+{
+    if (id != _gesture_id) return "unknown";
+    if (cancel) cancelGesture();
+    return _gesture_state;
+}
+
+void Servo::cancelGesture()
+{
+    if (gestureRunning()) {
+        int hold = _feedback_retry_since ? _feedback_hold : _last_command;
+        readMeasuredAngle(hold);
+        finish_gesture("cancelled", hold);
+    }
+}
+
+void Servo::record_write_tick()
+{
+    // Track transmit time so pre-write delays prevent bunched writes, while slow acks keep the next frame.
+    if (_externally_clocked) _last_tick = GetHAL().millis();
+}
+
+void Servo::finish_gesture(std::string_view state, int hold_angle)
+{
+    _gesture_state = state;
+    hold_angle = std::clamp(hold_angle, _angle_limit.x, _angle_limit.y);
+    stop_motion_at_angle(hold_angle);
+    write_gesture_angle(hold_angle);
+}
+
+void Servo::write_gesture_angle(int angle)
+{
+    _last_command = angle;
+    record_write_tick();
+    set_angle_impl(angle);
+    _last_torque_check_tick = GetHAL().millis();  // Let the last write settle before stock auto-release.
+}
+
+void Servo::update_gesture()
+{
+    constexpr unsigned frames_per_stroke = 20;  // 400 ms per stroke at 50 Hz.
+    if (_frame == frames_per_stroke) {
+        // Give an early or missing endpoint read one fresh sample after a 20 ms WritePos interval.
+        if (_feedback_retry_since && GetHAL().millis() - *_feedback_retry_since < 20) return;
+        const int target = _waypoints[_stroke];
+        int measured;
+        const bool valid = readMeasuredAngle(measured);
+        if (!valid || std::abs(measured - target) > 20) {
+            if (!_feedback_retry_since) {
+                _feedback_retry_since = GetHAL().millis();
+                _feedback_hold = valid ? measured : _last_command;
+                return;
+            }
+            if (!valid) {
+                finish_gesture("no_feedback", _feedback_hold);
+                return;
+            }
+            // Allow load error only after real travel in the commanded direction.
+            // Keep the final return to the starting pose within 2 degrees.
+            const int start = _waypoints[_stroke - 1];
+            const int stroke = target - start;
+            const int length = std::abs(stroke);
+            const int progress = stroke > 0 ? measured - start : start - measured;
+            if (_stroke + 1 == _waypoint_count || std::abs(measured - target) > std::min(40, length / 2) ||
+                2 * progress < length) {
+                finish_gesture("missed_target", measured);
+                return;
+            }
+        }
+        _feedback_retry_since.reset();
+        if (++_stroke == _waypoint_count) {
+            finish_gesture("done", _last_command);
+            return;
+        }
+        _waypoints[_stroke - 1] = measured;  // Interpolate the next stroke from the actual pose.
+        _frame = 0;
+    }
+
+    const int from = _waypoints[_stroke - 1];
+    const int to = _waypoints[_stroke];
+    const float phase = static_cast<float>(++_frame) / frames_per_stroke;
+    const float weight = 0.5f * (1.0f - std::cos(3.14159265f * phase));
+    write_gesture_angle(from + std::lround((to - from) * weight));
 }
 
 uitk::SpringOptions_t Servo::map_speed_to_spring_options(int speed)

@@ -14,6 +14,7 @@ struct AudioStreamPacket {
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
     std::vector<uint8_t> payload;
+    uint16_t visemes = 0xFFFF;  // Saga lip-sync: the frame's three mouth poses, if the server sent them
 };
 
 struct BinaryProtocol2 {

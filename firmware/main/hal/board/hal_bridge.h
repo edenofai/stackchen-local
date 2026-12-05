@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #pragma once
+#include "battery_warnings.h"
 #include "stackchan_camera.h"
 #include <cstdint>
 #include <lvgl.h>
@@ -56,6 +57,7 @@ void set_xiaozhi_config(const XiaozhiConfig_t& config);
 i2c_master_bus_handle_t board_get_i2c_bus();
 StackChanCamera* board_get_camera();
 int board_get_battery_level();
+ReminderPower board_get_reminder_power();
 bool board_is_battery_charging();
 void board_set_backlight_brightness(uint8_t brightness, bool permanent = false);
 uint8_t board_get_backlight_brightness();

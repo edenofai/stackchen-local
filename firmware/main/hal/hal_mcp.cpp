@@ -8,6 +8,7 @@
 #include <mcp_server.h>
 #include <stackchan/stackchan.h>
 #include <apps/common/common.h>
+#include <climits>
 
 using namespace stackchan;
 
@@ -68,6 +69,31 @@ void Hal::xiaozhi_mcp_init()
 
                            return true;
                        });
+
+    auto add_gesture = [&](const char* name, const char* description, bool nod) {
+        mcp_server.AddTool(name, description,
+            PropertyList({Property("id", kPropertyTypeInteger, 1, INT_MAX),
+                          Property("action", kPropertyTypeString, std::string("start"))}),
+            [nod](const PropertyList& properties) -> ToolResult {
+                LvglLockGuard lock;
+                auto& motion = GetStackChan().motion();
+                auto& servo = nod ? motion.pitchServo() : motion.yawServo();
+                auto& other = nod ? motion.yawServo() : motion.pitchServo();
+                const int id = properties["id"].value<int>();
+                const auto& action = properties["action"].value<std::string>();
+                std::string_view state;
+                if (action == "start") {
+                    state = other.gestureRunning() ? "busy" : servo.startGesture(id, nod);
+                } else if (action == "status" || action == "cancel") {
+                    state = servo.gestureStatus(id, action == "cancel");
+                } else {
+                    return std::unexpected("Expected start, status or cancel");
+                }
+                return fmt::format(R"({{"state":"{}"}})", state);
+            });
+    };
+    add_gesture("self.robot.nod", "Nod twice. Use one ID for start, status and cancel.", true);
+    add_gesture("self.robot.shake_head", "Shake twice. Use one ID for start, status and cancel.", false);
 
     mclog::tagInfo(_tag, "add robot.set_led_color tool");
     mcp_server.AddTool(

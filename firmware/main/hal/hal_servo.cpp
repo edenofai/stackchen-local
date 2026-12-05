@@ -83,22 +83,27 @@ public:
         }
 
         check_mode(Mode::Position);
+        record_write_tick();
         _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
+    }
+
+    bool readMeasuredAngle(int& angle) override
+    {
+        int current_pos = _scs_bus.ReadPos(_config.id);
+        if (!is_raw_pos_valid(current_pos)) {
+            return false;
+        }
+        angle = uitk::clamp(raw_pos_to_angle(current_pos), getAngleLimit().x, getAngleLimit().y);
+        return true;
     }
 
     int getCurrentAngle() override
     {
-        int current_pos = _scs_bus.ReadPos(_config.id);
-        if (!is_raw_pos_valid(current_pos)) {
-            int fallback_angle = uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
-            mclog::tagWarn(_tag, "id: {} ignore invalid current pos: {}, fallback angle: {}", _config.id, current_pos,
-                           fallback_angle);
-            return fallback_angle;
+        int angle;
+        if (!readMeasuredAngle(angle)) {
+            angle = uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
+            mclog::tagWarn(_tag, "id: {} invalid current position, fallback angle: {}", _config.id, angle);
         }
-
-        int angle = raw_pos_to_angle(current_pos);
-        angle     = uitk::clamp(angle, getAngleLimit().x, getAngleLimit().y);
-        // mclog::tagInfo(_tag, "id: {} current pos: {} angle: {}", _id, current_pos, angle);
         return angle;
     }
 

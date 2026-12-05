@@ -10,7 +10,8 @@
 #include <unistd.h>
 #include <cstdio>
 #include <cstring>
-#include <exception>
+#include <algorithm>
+#include <cstdlib>
 
 #include "esp_imgfx_color_convert.h"
 #include "esp_video_device.h"
@@ -392,8 +393,6 @@ EspVideo::EspVideo(const esp_video_init_config_t& config) {
 
 EspVideo::~EspVideo() {
     std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
-    if (encoder_thread_.joinable())
-        encoder_thread_.join();
     heap_caps_free(frame_.data);
     frame_.data = nullptr;
     if (streaming_on_ && video_fd_ >= 0) {
@@ -422,9 +421,6 @@ bool EspVideo::Capture() { return CaptureFrame(true, 2); }
 
 bool EspVideo::CaptureFrame(bool preview, int discard_frames) {
     std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
-    if (encoder_thread_.joinable()) {
-        encoder_thread_.join();
-    }
 
     if (!streaming_on_ || video_fd_ < 0) {
         ESP_LOGE(TAG, "Capture failed: camera did not initialize (streaming_on_=%d, video_fd_=%d)",
@@ -935,39 +931,13 @@ bool EspVideo::SetVFlip(bool enabled) {
     return true;
 }
 
-/**
- * @brief 将摄像头捕获的图像发送到远程服务器进行AI分析和解释
- *
- * 该函数将当前摄像头缓冲区中的图像编码为JPEG格式，并通过HTTP POST请求
- * 以multipart/form-data的形式发送到指定的解释服务器。服务器将根据提供的
- * 问题对图像进行AI分析并返回结果。
- *
- * 实现特点：
- * - 使用独立线程编码JPEG，与主线程分离
- * - 采用分块传输编码(chunked transfer encoding)优化内存使用
- * - 通过队列机制实现编码线程和发送线程的数据同步
- * - 支持设备ID、客户端ID和认证令牌的HTTP头部配置
- *
- * @param question 要向AI提出的关于图像的问题，将作为表单字段发送
- * @return 成功时返回服务器的 JSON 响应，失败时返回可读错误信息
- *
- * @note 调用此函数前必须先调用SetExplainUrl()设置服务器URL
- * @note 函数会等待之前的编码线程完成后再开始新的处理
- * @warning 如果摄像头缓冲区为空或网络连接失败，将返回错误信息
- */
+// Encode the current frame, upload it as multipart JPEG, and read the service response.
 std::expected<std::string, std::string> EspVideo::Explain(const std::string& question) {
     std::lock_guard<std::recursive_mutex> lock(capture_mutex_);
     if (!frame_.data || frame_.len == 0)
         return std::unexpected("No camera frame captured");
     if (explain_url_.empty()) {
         return std::unexpected("Image explain URL or token is not set");
-    }
-
-    // 创建局部的 JPEG 队列, 40 entries is about to store 512 * 40 = 20480 bytes of JPEG data
-    QueueHandle_t jpeg_queue = xQueueCreate(40, sizeof(JpegChunk));
-    if (jpeg_queue == nullptr) {
-        ESP_LOGE(TAG, "Failed to create JPEG queue");
-        return std::unexpected("Failed to create JPEG queue");
     }
 
     auto log_memory = [](const char* stage) {
@@ -981,82 +951,34 @@ std::expected<std::string, std::string> EspVideo::Explain(const std::string& que
             static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
     };
-    // Declared before the encoder and HTTP locals so every exit reports after
+    // Declared before the JPEG and HTTP locals so every exit reports after
     // their cleanup. The minimum is since boot, not a per-request minimum.
     struct MemoryReport {
         decltype(log_memory)& report;
         ~MemoryReport() { report("request_done"); }
     } memory_report{log_memory};
     log_memory("encode_start");
-    bool encoded = false;
-    try {
-        encoder_thread_ = std::thread([this, jpeg_queue, &encoded]() {
-            uint16_t w = frame_.width ? frame_.width : 320;
-            uint16_t h = frame_.height ? frame_.height : 240;
-            v4l2_pix_fmt_t enc_fmt = frame_.format;
-            encoded = image_to_jpeg_cb(
-                frame_.data, frame_.len, w, h, enc_fmt, 80,
-                [](void* arg, size_t index, const void* data, size_t len) -> size_t {
-                    auto jpeg_queue = static_cast<QueueHandle_t>(arg);
-                    JpegChunk chunk = {.data = nullptr, .len = len};
-                    if (index == 0 && data != nullptr && len > 0) {
-                        chunk.data = (uint8_t*)heap_caps_aligned_alloc(
-                            16, len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                        if (chunk.data == nullptr) {
-                            ESP_LOGE(TAG, "Failed to allocate %zu bytes for JPEG chunk", len);
-                            chunk.len = 0;
-                        } else {
-                            memcpy(chunk.data, data, len);
-                        }
-                    } else {
-                        chunk.len = 0;  // Sentinel or error
-                    }
-                    xQueueSend(jpeg_queue, &chunk, portMAX_DELAY);
-                    return len;
-                },
-                jpeg_queue);
-
-            if (!encoded) {
-                JpegChunk chunk = {.data = nullptr, .len = 0};
-                xQueueSend(jpeg_queue, &chunk, portMAX_DELAY);
-            }
-        });
-    } catch (const std::exception&) {
-        vQueueDelete(jpeg_queue);
-        log_memory("encoder_task_failed");
-        return std::unexpected("Not enough memory to start the JPEG encoder");
-    }
-
-    // The pinned encoder emits one complete JPEG and an end marker. Its queue
-    // cannot fill before join. Reclaim codec scratch space and the task stack
-    // before TCP allocates its receive task from internal RAM.
-    encoder_thread_.join();
-    log_memory("encode_done");
-
-    auto drain_jpeg_queue = [jpeg_queue]() {
-        JpegChunk chunk;
-        while (xQueueReceive(jpeg_queue, &chunk, portMAX_DELAY) == pdPASS) {
-            if (chunk.data != nullptr) {
-                heap_caps_free(chunk.data);
-            } else {
-                break;
-            }
+    size_t jpeg_size = frame_.len;
+    const uint8_t* jpeg_data = frame_.data;
+    std::unique_ptr<uint8_t, decltype(&std::free)> encoded(nullptr, &std::free);
+    if (frame_.format != V4L2_PIX_FMT_JPEG) {
+        uint8_t* buffer = nullptr;
+        if (!image_to_jpeg(frame_.data, frame_.len, frame_.width ? frame_.width : 320,
+                           frame_.height ? frame_.height : 240, frame_.format, 80, &buffer, &jpeg_size) ||
+            !buffer || !jpeg_size) {
+            std::free(buffer);
+            return std::unexpected("Failed to encode image to JPEG");
         }
-        vQueueDelete(jpeg_queue);
-    };
-
-    JpegChunk first_chunk;
-    if (!encoded || xQueuePeek(jpeg_queue, &first_chunk, 0) != pdPASS ||
-        first_chunk.data == nullptr || first_chunk.len == 0) {
-        drain_jpeg_queue();
-        return std::unexpected("Failed to encode image to JPEG");
+        // The encoder reserves its worst-case output size. Return unused space before opening TCP.
+        auto* trimmed = static_cast<uint8_t*>(std::realloc(buffer, jpeg_size));
+        encoded.reset(trimmed ? trimmed : buffer);
+        jpeg_data = encoded.get();
     }
     log_memory("http_open");
 
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(3);
     if (!http) {
-        drain_jpeg_queue();
         return std::unexpected("Could not create the image HTTP client");
     }
     http->SetTimeout(15000);
@@ -1074,7 +996,6 @@ std::expected<std::string, std::string> EspVideo::Explain(const std::string& que
     if (auto opened = http->Open("POST", explain_url_); !opened) {
         ESP_LOGE(TAG, "Failed to connect to explain URL: %s", opened.error().ToString().c_str());
         log_memory("http_open_failed");
-        drain_jpeg_queue();
         return std::unexpected("Failed to connect to explain URL");
     }
     log_memory("http_connected");
@@ -1095,7 +1016,6 @@ std::expected<std::string, std::string> EspVideo::Explain(const std::string& que
         question_field += "\r\n";
         question_field += question + "\r\n";
         if (write_or_fail(question_field.c_str(), question_field.size())) {
-            drain_jpeg_queue();
             http->Close();
             return std::unexpected("Failed to upload photo");
         }
@@ -1108,41 +1028,22 @@ std::expected<std::string, std::string> EspVideo::Explain(const std::string& que
         file_header += "Content-Type: image/jpeg\r\n";
         file_header += "\r\n";
         if (write_or_fail(file_header.c_str(), file_header.size())) {
-            drain_jpeg_queue();
             http->Close();
             return std::unexpected("Failed to upload photo");
         }
     }
 
-    // 第三块：JPEG数据
-    size_t total_sent = 0;
-    bool saw_terminator = false;
-    while (true) {
-        JpegChunk chunk;
-        if (xQueueReceive(jpeg_queue, &chunk, portMAX_DELAY) != pdPASS) {
-            ESP_LOGE(TAG, "Failed to receive JPEG chunk");
-            break;
-        }
-        if (chunk.data == nullptr) {
-            saw_terminator = true;
-            break;  // The last chunk
-        }
-        const bool write_failed = write_or_fail((const char*)chunk.data, chunk.len);
-        heap_caps_free(chunk.data);
-        if (write_failed) {
-            drain_jpeg_queue();
+    // Http::Write builds one HTTP chunk per call. Bound its temporary buffer.
+    constexpr size_t upload_chunk_size = 4096;
+    for (size_t offset = 0; offset < jpeg_size;) {
+        const size_t size = std::min(upload_chunk_size, jpeg_size - offset);
+        if (write_or_fail(reinterpret_cast<const char*>(jpeg_data + offset), size)) {
             http->Close();
             return std::unexpected("Failed to upload photo");
         }
-        total_sent += chunk.len;
+        offset += size;
     }
-    // 清理队列
-    vQueueDelete(jpeg_queue);
-
-    if (!saw_terminator || total_sent == 0) {
-        ESP_LOGE(TAG, "JPEG encoder failed or produced empty output");
-        return std::unexpected("Failed to encode image to JPEG");
-    }
+    encoded.reset();
 
     {
         // 第四块：multipart尾部
@@ -1186,7 +1087,7 @@ std::expected<std::string, std::string> EspVideo::Explain(const std::string& que
             if (result.empty())
                 return std::unexpected("Empty image service response");
             ESP_LOGI(TAG, "Image explanation complete: jpeg_bytes=%u, response_bytes=%u",
-                     static_cast<unsigned>(total_sent), static_cast<unsigned>(result.size()));
+                     static_cast<unsigned>(jpeg_size), static_cast<unsigned>(result.size()));
             return result;
         }
         result.append(buffer, *count);

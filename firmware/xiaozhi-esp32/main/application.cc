@@ -19,6 +19,8 @@
 #include <cJSON.h>
 #include <cstring>
 #include <limits>
+#include <future>
+#include <hal/board/hal_bridge.h>
 
 #define TAG "Application"
 
@@ -258,6 +260,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
+                last_voice_us_ = esp_timer_get_time();
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
             }
@@ -276,6 +279,7 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+            CheckBatteryReminder();
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -449,7 +453,7 @@ void Application::CheckNewVersion() {
     auto& board = Board::GetInstance();
     while (true) {
         auto display = board.GetDisplay();
-        display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
+        display->SetStatus(Lang::Strings::CONNECTING);
 
         auto check = ota_->CheckVersion();
         if (!check) {
@@ -470,7 +474,7 @@ void Application::CheckNewVersion() {
 
             char buffer[320];
             int alert_message_length =
-                snprintf(buffer, sizeof(buffer), Lang::Strings::CHECK_NEW_VERSION_FAILED,
+                snprintf(buffer, sizeof(buffer), "%s (%d s): %s", Lang::Strings::SERVER_NOT_CONNECTED,
                          retry_delay, error_message);
             if (alert_message_length < 0 ||
                 alert_message_length >= static_cast<int>(sizeof(buffer))) {
@@ -493,13 +497,10 @@ void Application::CheckNewVersion() {
         retry_delay = 10;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
-            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
-                return;  // This line will never be reached after reboot
-            }
-            // If upgrade failed, continue to normal operation
+            ESP_LOGI(TAG, "Skipping startup firmware update to %s. Use Setup to update manually.",
+                     ota_->GetFirmwareVersion().c_str());
         }
 
-        // No new version, mark the current version as valid
         ota_->MarkCurrentVersionValid();
         if (ota_->RequiresAppBinding()) {
             GetHAL().requestAppSetup();
@@ -575,6 +576,7 @@ void Application::InitializeProtocol() {
     protocol_->OnAudioChannelClosed([this, &board]() {
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
+            if (battery_request_id_) EndBatteryReminder(false);
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
@@ -628,6 +630,9 @@ void Application::InitializeProtocol() {
             }
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
+                    if (battery_request_id_) {
+                        EndBatteryReminder(true);
+                    }
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
@@ -997,7 +1002,7 @@ void Application::HandleStateChangedEvent() {
                 display->SetStatus(Lang::Strings::STANDBY);
                 display->ClearChatMessages();  // Clear messages first
                 display->SetEmotion(
-                    "neutral");  // Then set emotion (wechat mode checks child count)
+                    hal_bridge::board_get_reminder_power().sleeping ? "sleepy" : "neutral");
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
@@ -1008,6 +1013,7 @@ void Application::HandleStateChangedEvent() {
             display->SetChatMessage("system", "");
             break;
         case kDeviceStateListening:
+            last_voice_us_ = esp_timer_get_time();
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
 
@@ -1038,6 +1044,7 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
+            if (battery_request_id_) display->SetEmotion("sad");
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             break;
@@ -1079,6 +1086,99 @@ void Application::ConfigureWakeWordForListening() {
     // Disable wake word detection in listening mode
     audio_service_.EnableWakeWordDetection(false);
 #endif
+}
+
+bool Application::BatteryGap() {
+    const auto state = GetDeviceState();
+    if (!audio_service_.IsPlaybackIdle()) return false;
+    return state == kDeviceStateIdle ||
+        (state == kDeviceStateListening && listening_mode_ != kListeningModeManualStop &&
+         !IsVoiceDetected() && esp_timer_get_time() - last_voice_us_ >= 3000000);
+}
+
+void Application::CheckBatteryReminder() {
+    const auto now = esp_timer_get_time();
+    const auto power = hal_bridge::board_get_reminder_power();
+    const int stage = power.WarningStage();
+    auto display = Board::GetInstance().GetDisplay();
+    if (battery_face_until_us_ && GetDeviceState() != kDeviceStateIdle) battery_face_until_us_ = 0;
+    if (battery_face_until_us_ && (now >= battery_face_until_us_ || !stage)) {
+        if (!power.sleeping) display->SetEmotion("neutral");
+        battery_face_until_us_ = 0;
+    }
+    if (power.external_power) battery_warnings_ = {};
+    if (battery_request_id_ && (power.external_power || power.sleeping)) {
+        EndBatteryReminder(true);
+    }
+    if (!stage || battery_request_id_ || notify_player_.IsBusy() || !BatteryGap()) return;
+
+    using Attempt = hal_bridge::BatteryWarnings::Attempt;
+    auto attempt = battery_warnings_.NextAttempt(stage, now);
+    if (attempt == Attempt::None) return;
+    Settings settings("websocket", false);
+    auto url = settings.GetString("url");
+    auto token = settings.GetString("token");
+    if (attempt == Attempt::First && GetDeviceState() == kDeviceStateIdle) {
+        display->SetEmotion("sad");
+        battery_face_until_us_ = now + 4000000;
+    }
+    if (!url.ends_with("/xiaozhi/ws") || token.empty()) return;
+    if (url.starts_with("wss://")) url.replace(0, 3, "https");
+    else if (url.starts_with("ws://")) url.replace(0, 2, "http");
+    else return;
+    url.replace(url.size() - 2, 2, "battery/" + std::to_string(power.level) +
+                "?played=" + std::to_string(battery_reminders_played_));
+    if (!token.starts_with("Bearer ")) token = "Bearer " + token;
+    if (++notification_playback_id_ == 0) ++notification_playback_id_;
+    battery_request_id_ = notification_playback_id_;
+    bool started = notify_player_.Start(std::move(url), {}, battery_request_id_, {},
+        [this](uint32_t id, bool success) {
+            Schedule([this, id, success]() {
+                if (id != battery_request_id_) return;
+                if (success) {
+                    battery_warnings_.spoken_stage = battery_warnings_.stage;
+                    ++battery_reminders_played_;
+                }
+                EndBatteryReminder(true);
+            });
+        },
+        [this](uint32_t id, int status) {
+            // The HTTP worker stays off the voice loop while the bridge thinks and synthesizes.
+            auto grant = std::make_shared<std::promise<bool>>();
+            auto result = grant->get_future();
+            Schedule([this, id, status, grant]() { grant->set_value(BeginBatteryPlayback(id, status)); });
+            return result.get();
+        }, std::move(token));
+    if (!started) battery_request_id_ = 0;
+}
+
+bool Application::BeginBatteryPlayback(uint32_t id, int status) {
+    if (id != battery_request_id_) return false;
+    if (hal_bridge::board_get_reminder_power().WarningStage() != battery_warnings_.stage) return false;
+    if (status == 409 || !BatteryGap()) {
+        battery_warnings_.retry_after_us = esp_timer_get_time() + 5000000;
+        return false;
+    }
+    if (status != 200) return false;
+    battery_resume_listening_ = GetDeviceState() == kDeviceStateListening;
+    battery_playing_from_idle_.store(!battery_resume_listening_);
+    if (!SetDeviceState(kDeviceStateNotifying)) return false;
+    audio_service_.EnableVoiceProcessing(false);
+    audio_service_.ResetDecoder();
+    battery_face_until_us_ = 0;
+    return true;
+}
+
+void Application::EndBatteryReminder(bool resume) {
+    battery_request_id_ = 0;
+    notify_player_.Stop();
+    if (GetDeviceState() == kDeviceStateNotifying) {
+        audio_service_.ResetDecoder();
+        SetDeviceState(resume && battery_resume_listening_ && protocol_ && protocol_->IsAudioChannelOpened()
+                           ? kDeviceStateListening : kDeviceStateIdle);
+    }
+    battery_playing_from_idle_.store(false);
+    battery_resume_listening_ = false;
 }
 
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
@@ -1128,6 +1228,10 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
 }
 
 void Application::StopNotification() {
+    if (battery_request_id_) {
+        EndBatteryReminder(false);
+        return;
+    }
     notify_player_.Stop();
     audio_service_.ResetDecoder();
     auto& board = Board::GetInstance();

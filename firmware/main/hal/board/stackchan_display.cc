@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 #include "stackchan_display.h"
+#include <application.h>
+#include <atomic>
 #include <esp_log.h>
 #include <esp_err.h>
 #include <esp_lvgl_port.h>
@@ -15,6 +17,7 @@
 #include <lvgl.h>
 #include <lvgl_theme.h>
 #include <stackchan/stackchan.h>
+#include <stackchan/avatar/skins/saga/saga.h>
 #include <assets/lang_config.h>
 #include <hal/hal.h>
 
@@ -251,7 +254,7 @@ void StackChanAvatarDisplay::SetupUI()
 
     ESP_LOGI(TAG, "Creating Stack-chan Avatar...");
 
-    auto avatar = std::make_unique<DefaultAvatar>();
+    auto avatar = std::make_unique<SagaAvatar>();
     avatar->init(lv_screen_active());
     avatar->getPanel()->onClick().connect([]() {
         static uint32_t last_toggle_tick = 0;
@@ -267,7 +270,6 @@ void StackChanAvatarDisplay::SetupUI()
     });
 
     stackchan.attachAvatar(std::move(avatar));
-    stackchan.addModifier(std::make_unique<BreathModifier>());
     blink_modifier_id_ = stackchan.addModifier(std::make_unique<BlinkModifier>());
     stackchan.addModifier(std::make_unique<HeadPetModifier>());
     stackchan.addModifier(std::make_unique<ImuEventModifier>());
@@ -287,7 +289,7 @@ void StackChanAvatarDisplay::SetupUI()
 
 void StackChanAvatarDisplay::LvglLock()
 {
-    if (!Lock(30000)) {
+    while (!Lock(30000)) {  // LvglLockGuard's callers require ownership when this returns.
         ESP_LOGE("Display", "Failed to lock display");
     }
 }
@@ -297,25 +299,34 @@ void StackChanAvatarDisplay::LvglUnlock()
     Unlock();
 }
 
-void StackChanAvatarDisplay::CreateIdleMotionModifier()
+void StackChanAvatarDisplay::SetIdleModifiers(bool idle)
 {
     auto& stackchan = GetStackChan();
 
+    // Idle expressions also run when the user has disabled head movement.
+    if (idle == (idle_expression_modifier_id_ >= 0)) return;
+    if (!idle) {
+        stackchan.removeModifier(idle_motion_modifier_id_);
+        stackchan.removeModifier(idle_expression_modifier_id_);
+        idle_motion_modifier_id_ = idle_expression_modifier_id_ = -1;
+        return;
+    }
+
     switch (idle_motion_level_) {
         case 0:
-            idle_motion_modifier_id_ = -1;
-            return;
+            break;
         case 1:
             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>(8000, 12000));
-            return;
+            break;
         case 3:
             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>(2000, 4000));
-            return;
+            break;
         case 2:
         default:
             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>());
-            return;
+            break;
     }
+    idle_expression_modifier_id_ = stackchan.addModifier(std::make_unique<IdleExpressionModifier>());
 }
 
 void StackChanAvatarDisplay::SetEmotion(const char* emotion)
@@ -328,9 +339,16 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
 
     DisplayLockGuard lock(this);
 
-    // ESP_LOGE(TAG, "SetEmotion: %s", emotion);
+    if (!lock) return;
 
     auto& avatar = stackchan.avatar();
+
+    const bool sleepy = strcmp(emotion, "sleepy") == 0;
+    if (is_sleeping_ && !sleepy) {
+        avatar.setSpeech("");
+        SetIdleModifiers(hal_bridge::is_xiaozhi_idle());
+    }
+    is_sleeping_ = sleepy;
 
     // Map emotion string to stackchan::Emotion
     if (strcmp(emotion, "neutral") == 0) {
@@ -345,24 +363,17 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
         avatar.setEmotion(Emotion::Sad);
     } else if (strcmp(emotion, "crying") == 0) {
         avatar.setEmotion(Emotion::Sad);
-    } else if (strcmp(emotion, "sleepy") == 0) {
+    } else if (sleepy) {
         avatar.setEmotion(Emotion::Sleepy);
         avatar.setSpeech("Zzz…");
-        is_sleeping_ = true;
-        // avatar.mouth().setWeight(10);
-
-        // Stop idle motion
-        ESP_LOGW(TAG, "Stop idle motion");
-        if (idle_motion_modifier_id_ >= 0) {
-            stackchan.removeModifier(idle_motion_modifier_id_);
-            idle_motion_modifier_id_ = -1;
-            stackchan.removeModifier(idle_expression_modifier_id_);
-            idle_expression_modifier_id_ = -1;
-        }
+        SetIdleModifiers(false);
 
         // Return to default pose
         auto& motion = GetStackChan().motion();
         motion.pitchServo().moveWithSpeed(0, 80);
+        if (hal_bridge::is_xiaozhi_idle()) {
+            motion.yawServo().moveWithSpeed(0, 80);
+        }
 
     } else if (strcmp(emotion, "doubtful") == 0) {
         avatar.setEmotion(Emotion::Doubt);
@@ -467,7 +478,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
 #include <hal/board/hal_bridge.h>
 static bool _is_xiaozhi_ready = false;
-static bool _is_xiaozhi_idle  = false;
+static std::atomic_bool _is_xiaozhi_idle{false};  // Also sampled outside the display lock by the motion task.
 bool hal_bridge::is_xiaozhi_ready()
 {
     return _is_xiaozhi_ready;
@@ -492,80 +503,46 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
     DisplayLockGuard lock(this);
 
-    bool is_idle      = false;
-    bool is_listening = false;
+    if (!lock) return;
+    const bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
+    // HTTP notifications carry plain audio even when the open voice channel supplies mouth poses.
+    const bool animate_mouth = speaking && (Application::GetInstance().GetDeviceState() == kDeviceStateNotifying ||
+                                            !lipsync::Visemes().enabled());
+    if (animate_mouth && speaking_modifier_id_ < 0) {
+        speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
+    } else if (!animate_mouth && speaking_modifier_id_ >= 0) {
+        stackchan.removeModifier(speaking_modifier_id_);
+        avatar.mouth().setWeight(0);
+        speaking_modifier_id_ = -1;
+    }
+
+    if (is_sleeping_) {
+        avatar.setSpeech("");
+        is_sleeping_ = false;
+    }
+    const bool is_idle = strcmp(status, Lang::Strings::STANDBY) == 0;
 
     if (strcmp(status, Lang::Strings::LISTENING) == 0) {
-        if (speaking_modifier_id_ >= 0) {
-            // Start speaking
-            stackchan.removeModifier(speaking_modifier_id_);
-            avatar.mouth().setWeight(0);
-            speaking_modifier_id_ = -1;
-        }
-
         GetHAL().setRgbColor(0, 0, 50, 0);
         GetHAL().refreshRgb();
 
-    } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
+    } else if (is_idle) {
         _is_xiaozhi_ready = true;
-
-        if (speaking_modifier_id_ >= 0) {
-            // Stop speaking
-            stackchan.removeModifier(speaking_modifier_id_);
-            avatar.mouth().setWeight(0);
-            speaking_modifier_id_ = -1;
-        }
-
-        is_idle = true;
+        motion.pitchServo().cancelGesture();
+        motion.yawServo().cancelGesture();
 
         GetHAL().setRgbColor(0, 0, 0, 0);
         GetHAL().refreshRgb();
 
-    } else if (strcmp(status, Lang::Strings::SPEAKING) == 0) {
-        if (speaking_modifier_id_ < 0) {
-            speaking_modifier_id_ = stackchan.addModifier(std::make_unique<SpeakingModifier>(0, 180, false));
-        }
-
+    } else if (speaking) {
         GetHAL().setRgbColor(0, 0, 0, 50);
         GetHAL().refreshRgb();
     } else {
         avatar.setSpeech(status);
     }
 
-    if (is_idle) {
-        // Start idle motion
-        ESP_LOGW(TAG, "Start idle motion");
-        if (idle_motion_modifier_id_ < 0) {
-            if (idle_motion_level_ > 0) {
-                CreateIdleMotionModifier();
-            }
-            idle_expression_modifier_id_ = stackchan.addModifier(std::make_unique<IdleExpressionModifier>());
-        }
-
-        _is_xiaozhi_idle = true;
-    } else {
-        // Stop idle motion
-        ESP_LOGW(TAG, "Stop idle motion");
-        if (idle_motion_modifier_id_ >= 0) {
-            stackchan.removeModifier(idle_motion_modifier_id_);
-            idle_motion_modifier_id_ = -1;
-            stackchan.removeModifier(idle_expression_modifier_id_);
-            idle_expression_modifier_id_ = -1;
-        }
-
-        // if (!is_listening) {
-        //     // Return to default pose
-        //     motion.pitchServo().moveWithSpeed(200, 350);
-        //     motion.yawServo().moveWithSpeed(0, 350);
-        // }
-
-        _is_xiaozhi_idle = false;
-    }
-
-    // Clear sleep state
-    if (is_sleeping_) {
-        avatar.setSpeech("");
-    }
+    SetIdleModifiers(is_idle);
+    _is_xiaozhi_idle = is_idle;
 }
 
 void StackChanAvatarDisplay::ShowNotification(const char* notification, int duration_ms)

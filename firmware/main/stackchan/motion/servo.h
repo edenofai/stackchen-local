@@ -7,6 +7,9 @@
 #include <smooth_ui_toolkit.hpp>
 #include <uitk/short_namespace.hpp>
 #include <cstdint>
+#include <array>
+#include <optional>
+#include <string_view>
 
 namespace stackchan::motion {
 
@@ -29,6 +32,15 @@ public:
      *
      */
     virtual void update();
+
+    void setExternallyClocked() { _externally_clocked = true; }
+
+    // Angles use tenths of a degree. Native gestures require physical position feedback.
+    virtual bool readMeasuredAngle(int& angle) { return false; }
+    bool gestureRunning() const { return _gesture_state == "running"; }
+    std::string_view startGesture(int id, bool nod);
+    std::string_view gestureStatus(int id, bool cancel);
+    void cancelGesture();
 
     /**
      * @brief Move to angle
@@ -178,7 +190,25 @@ protected:
     void apply_default_spring_options();
     void update_angle_anim_target(int angle);
     void stop_motion_at_angle(int angle);
+    void record_write_tick();
     uitk::SpringOptions_t map_speed_to_spring_options(int speed);
+
+private:
+    bool _externally_clocked = false;
+    int _gesture_id = 0;
+    std::string_view _gesture_state = "unknown";
+    static constexpr int kGestureRepeats = 2;
+    std::array<int, 2 * kGestureRepeats + 2> _waypoints{};  // Start, two endpoints per cycle, return.
+    unsigned _waypoint_count = 0;
+    unsigned _stroke = 0;
+    unsigned _frame = 0;
+    int _last_command = 0;
+    int _feedback_hold = 0;  // Best known pose while an endpoint retry is pending.
+    std::optional<uint32_t> _feedback_retry_since;
+
+    void update_gesture();
+    void write_gesture_angle(int angle);
+    void finish_gesture(std::string_view state, int hold_angle);
 };
 
 }  // namespace stackchan::motion

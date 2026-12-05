@@ -145,18 +145,31 @@ void Hal::xiaozhi_board_init()
 static void _stackchan_update_task(void* param)
 {
     bool is_setup_done = false;
+    constexpr unsigned active_ui_ticks = 6;  // Keep stock 120 ms voice UI cadence at 50 Hz.
+    unsigned active_tick = 0;
+    TickType_t last_wake = xTaskGetTickCount();
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-
-        tools::update_reminders();
-
-        LvglLockGuard lock;
-
-        if (!hal_bridge::is_xiaozhi_idle()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+        const bool delayed = xTaskDelayUntil(&last_wake, pdMS_TO_TICKS(20)) != pdFALSE;
+        const bool voice_active = is_setup_done && !hal_bridge::is_xiaozhi_idle();
+        if (!delayed) {
+            // Re-anchor once and service active motion now. Idle and boot wait before repeating UI work.
+            last_wake = xTaskGetTickCount();
+            if (!voice_active) continue;
         }
 
+        if (voice_active && ++active_tick < active_ui_ticks) {
+            LvglLockGuard lock;
+            GetStackChan().motion().update();
+            if (active_tick % 2 == 0 && GetStackChan().hasAvatar()) {
+                GetStackChan().avatar().mouth()._update();  // ticks 2 and 4; the full update covers tick 6
+            }
+            continue;
+        }
+        active_tick = 0;
+
+        tools::update_reminders();
+        LvglLockGuard lock;
         GetStackChan().update();
 
         if (!hal_bridge::is_xiaozhi_ready()) {
@@ -178,9 +191,12 @@ static void _stackchan_update_task(void* param)
 
 void Hal::startXiaozhi()
 {
-    mclog::tagInfo(_tag, "start xiaozhi");
+    mclog::tagInfo(_tag, "start xiaozhi ({})", SAGA_VOICE_PROFILE);
 
     auto& motion = GetStackChan().motion();
+    // This task now supplies the 20 ms clock. A second millis() gate drops e.g. a 19 ms frame after a late tick.
+    motion.yawServo().setExternallyClocked();
+    motion.pitchServo().setExternallyClocked();
     motion.setAutoAngleSyncEnabled(true);
     motion.setAutoTorqueReleaseEnabled(true);
 

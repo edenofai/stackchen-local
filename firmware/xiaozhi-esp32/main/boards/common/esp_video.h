@@ -4,20 +4,14 @@
 #include <lvgl.h>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
+#include <freertos/task.h>
 
 #include "camera.h"
 #include "esp_video_init.h"
 #include "jpg/image_to_jpeg.h"
-
-struct JpegChunk {
-    uint8_t* data;
-    size_t len;
-};
 
 class EspVideo : public Camera {
 protected:
@@ -46,7 +40,6 @@ private:
     std::vector<MmapBuffer> mmap_buffers_;
     std::string explain_url_;
     std::string explain_token_;
-    std::thread encoder_thread_;
 
 public:
     EspVideo(const esp_video_init_config_t& config);

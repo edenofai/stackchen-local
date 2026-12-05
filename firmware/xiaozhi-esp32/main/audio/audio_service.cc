@@ -1,6 +1,7 @@
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
+#include <stackchan/lipsync/viseme.h>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
     (esp_ae_rate_cvt_cfg_t) {                                                                \
@@ -160,14 +161,15 @@ void AudioService::Start() {
         "audio_output", 2048, this, 4, &audio_output_task_handle_);
 #endif
 
-    /* Start the opus codec task */
+    /* Start the opus codec task. It runs above StackChan's display and motion tasks (priority 3)
+       so that face redraws cannot starve playback; it needs only a few ms per frame. */
     xTaskCreate(
         [](void* arg) {
             AudioService* audio_service = (AudioService*)arg;
             audio_service->OpusCodecTask();
             vTaskDelete(NULL);
         },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+        "opus_codec", 2048 * 12, this, 4, &opus_codec_task_handle_);
 }
 
 void AudioService::Stop() {
@@ -348,6 +350,9 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        // Saga lip-sync: tell the face which mouth poses this frame carries, as its samples go to the speaker.
+        stackchan::lipsync::Visemes().Play(
+            task.visemes, 1'000'000LL * task.pcm.size() / codec_->output_sample_rate(), esp_timer_get_time());
         codec_->OutputData(task.pcm);
 
         /* Update the last output time */
@@ -405,6 +410,7 @@ void AudioService::OpusCodecTask() {
             task.timestamp = packet->timestamp;
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
+            task.visemes = packet->visemes;
 
             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
