@@ -524,10 +524,10 @@ index 0000000..9353301
 +endif()
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.cpp b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
 new file mode 100644
-index 0000000..996dcc3
+index 0000000..de2c34f
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.cpp
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,344 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -731,14 +731,6 @@ index 0000000..996dcc3
 +    show();
 +}
 +
-+SagaEye::~SagaEye()
-+{
-+    _brow.reset();
-+    _eyelid.reset();
-+    _eye.reset();
-+    _container.reset();
-+}
-+
 +void SagaEye::setPosition(const Vector2i& position)
 +{
 +    Element::setPosition(position);
@@ -882,10 +874,10 @@ index 0000000..996dcc3
 +}
 diff --git a/firmware/main/stackchan/avatar/skins/saga/saga.h b/firmware/main/stackchan/avatar/skins/saga/saga.h
 new file mode 100644
-index 0000000..f382a8e
+index 0000000..a72d3a4
 --- /dev/null
 +++ b/firmware/main/stackchan/avatar/skins/saga/saga.h
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,102 @@
 +/*
 + * Saga's face for AI.AGENT: honey-amber eyes, a mouth that shapes each sound as the speaker plays it, and a
 + * Thinking look with the eyes up and aside under two brows.
@@ -937,7 +929,6 @@ index 0000000..f382a8e
 +class SagaEye : public Feature {
 +public:
 +    SagaEye(lv_obj_t* parent, bool isLeftEye);
-+    ~SagaEye();
 +
 +    void setPosition(const uitk::Vector2i& position) override;
 +    void setWeight(int weight) override;
@@ -991,7 +982,7 @@ index 0000000..f382a8e
 +}  // namespace stackchan::avatar
 diff --git a/firmware/main/stackchan/lipsync/face.cpp b/firmware/main/stackchan/lipsync/face.cpp
 new file mode 100644
-index 0000000..8f0c99c
+index 0000000..668d07a
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/face.cpp
 @@ -0,0 +1,172 @@
@@ -1010,18 +1001,18 @@ index 0000000..8f0c99c
 +
 +struct Shape {
 +    float width, height, shoulder, taper;
-+    float mood;  // how much of the mood's bend, shift and narrowing this pose keeps
++    float mood;  // how much of the mood's bend, tilt and narrowing this pose keeps
 +};
 +constexpr Shape kShapes[kVisemes] = {
-+    {76, 4, 0.97f, 0, 1},             // Rest
-+    {76, 4, 0.97f, 0, 1},             // Closed: P, B, M
-+    {36, 8, 0.84f, 0, 0.60f},         // Narrow: other consonants
-+    {88, 14, 0.46f, 0, 0.72f},        // EE
-+    {54, 34, 0.26f, 0.12f, 0.34f},    // AH
-+    {25, 27, 0, 0, 0.05f},            // OO
-+    {65, 25, 0.35f, 0.12f, 0.56f},    // EH
-+    {48, 25, 0.23f, 0.07f, 0.49f},    // Schwa
-+    {39, 33, 0.06f, 0.05f, 0.12f},    // OH
++    {76, 4, 0.97f, 0, 1},           // Rest
++    {76, 4, 0.97f, 0, 1},           // Closed: P, B, M
++    {36, 8, 0.84f, 0, 0.60f},       // Narrow: other consonants
++    {88, 14, 0.46f, 0, 0.72f},      // EE
++    {54, 34, 0.26f, 0.12f, 0.34f},  // AH
++    {25, 27, 0, 0, 0.05f},          // OO
++    {65, 25, 0.35f, 0.12f, 0.56f},  // EH
++    {48, 25, 0.23f, 0.07f, 0.49f},  // Schwa
++    {39, 33, 0.06f, 0.05f, 0.12f},  // OH
 +};
 +
 +struct Look {
@@ -1169,7 +1160,7 @@ index 0000000..8f0c99c
 +}  // namespace stackchan::lipsync
 diff --git a/firmware/main/stackchan/lipsync/face.h b/firmware/main/stackchan/lipsync/face.h
 new file mode 100644
-index 0000000..20f7970
+index 0000000..4068282
 --- /dev/null
 +++ b/firmware/main/stackchan/lipsync/face.h
 @@ -0,0 +1,66 @@
@@ -1200,7 +1191,7 @@ index 0000000..20f7970
 +    float x, y;      // where the centre sits, from the mouth's place on the face
 +};
 +
-+// The shape to reach for a pose in a mood. A mood bends, shifts and narrows the closed mouth the most, and
++// The shape to reach for a pose in a mood. A mood bends, tilts and narrows the closed mouth the most, and
 +// rounder poses the least, so OO stays round on a happy face.
 +MouthPose MouthGoal(Viseme viseme, Mood mood);
 +
@@ -3205,10 +3196,10 @@ index 0000000..484fc6e
 +}
 diff --git a/firmware/tests/lipsync_test.cpp b/firmware/tests/lipsync_test.cpp
 new file mode 100644
-index 0000000..79448d8
+index 0000000..95b3ca0
 --- /dev/null
 +++ b/firmware/tests/lipsync_test.cpp
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,262 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -3302,7 +3293,6 @@ index 0000000..79448d8
 +        clock.Play(i % 2 ? 0x0333 : 0x0555, kFrame, now);
 +        expectPose(clock, 3'000'000 + kLatency + i * kFrame, i % 2 ? Viseme::EE : Viseme::OO, "long reply");
 +    }
-+
 +}
 +
 +void testPlaybackTail()

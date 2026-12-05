@@ -36,13 +36,14 @@ def placed(runs, first=0):
 class SpansTest(unittest.TestCase):
     def test_each_sound_gets_its_pose_and_time(self):
         # The stress marks' time goes to the vowels after them, and the silence at both ends is rest. Every
-        # pose is 45 ms early: Kokoro's audio runs that far ahead of its durations.
-        self.assertEqual(EARLY, RATE * 45 // 1000)
+        # pose moves EARLY ahead: Kokoro's audio runs that far ahead of its durations.
         self.assertEqual(timed(*PEEKABOO), [
             (REST, 17 * UNIT - EARLY), (CLOSED, 2 * UNIT), (EE, 5 * UNIT), (NARROW, 3 * UNIT), (SCHWA, 2 * UNIT),
             (CLOSED, 2 * UNIT), (OO, 18 * UNIT), (REST, 10 * UNIT + EARLY)])
 
     def test_a_break_between_words_belongs_to_the_next_word(self):
+        # Before a P, B or M the break is where the lips are shut: Kokoro's audio is quiet there, and the B's own
+        # 25 ms is mostly its release.
         self.assertEqual(timed("pi bu", [4, 1, 2, 3, 1, 3, 1]), [
             (REST, 4 * UNIT - EARLY), (CLOSED, UNIT), (EE, 2 * UNIT), (CLOSED, 4 * UNIT), (OO, 3 * UNIT),
             (REST, UNIT + EARLY)])

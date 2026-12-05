@@ -24,7 +24,8 @@ GLIDES = {"A": (EH, EE), "I": (AH, EE), "O": (OH, OO), "Q": (SCHWA, OO), "W": (A
 BEFORE = "ˈˌ"  # stress marks: their time belongs to the sound that follows
 AFTER = "ːʰʲ̃ᵝ↓→↗↘"  # length, aspiration, nasality and tone: their time belongs to the sound before
 # Measured on Kokoro's audio: each sound is heard about 45 ms before its durations say. A break of up to 75 ms
-# between two words is as loud as speech and sounds like the word that follows; from 100 ms it is a real pause.
+# between two words is already the next word: its vowel sounding, or its stop closing (the lips shut there before
+# a P, B or M). From 100 ms it is a real pause.
 EARLY = RATE * 45 // 1000  # samples every pose is moved ahead, out of the silence that starts each result
 GAP = 3 * UNIT  # the longest break between two sounds that is not a pause: its time goes to the next sound
 
