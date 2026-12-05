@@ -10,7 +10,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType
 
 from . import search
 from .audio import RATE
-from .battery import correct_reading
+from .battery import correct_reading, replace_battery_tag
 from .settings import settings
 from .status import row
 from .tools import Toolbox
@@ -68,7 +68,8 @@ class Realtime:
             async with client.ws_connect(self.api_url, params={"model": self.model},
                                          headers={"Authorization": f"Bearer {self.key}"}) as api:
                 request = {"type": "response.create", "response": {
-                    "conversation": "none", "output_modalities": ["audio"], "instructions": instructions,
+                    "conversation": "none", "output_modalities": ["audio"],
+                    "instructions": replace_battery_tag(level, instructions),
                     "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": facts}]}],
                     "audio": {"output": {"voice": REALTIME.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
                 }}

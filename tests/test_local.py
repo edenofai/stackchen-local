@@ -16,7 +16,6 @@ import opuslib_next as opus
 
 from stackchan import agent, lmstudio, tools, visemes
 from stackchan.audio import FRAME_BYTES, RATE, SAMPLES
-from stackchan.battery import PREMISES
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
@@ -159,7 +158,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.requests)
         await device.close()
 
-    async def test_battery_premise_advances_only_after_playback(self):
+    async def test_previous_battery_complaint_advances_only_after_playback(self):
         headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
         for level, played, line, previous in [
             (10, 0, "Interrupted.", "(first reminder)"),
@@ -175,7 +174,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await response.read()).startswith(b"OggS"))
             facts = self.requests[-1]["messages"][-1]["content"]
             self.assertIn(previous, facts.splitlines()[0])
-            self.assertIn(PREMISES[played], facts)
+            self.assertEqual(facts.splitlines()[1:], [f"Battery: {level} percent."])
 
     async def test_battery_request_in_flight_yields_to_conversation(self):
         headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}

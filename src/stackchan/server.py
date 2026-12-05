@@ -8,7 +8,6 @@ from aiohttp import ClientError, WSMsgType, web
 from yarl import URL
 
 from .audio import notification_ogg
-from .battery import PREMISES
 from .device import Device
 from .status import Robots, announce
 
@@ -50,13 +49,12 @@ def make_app(token, backend, admin=None):
             backend.prompts.reload()
             band = 5 if level <= 5 else 10 if level <= 10 else 20
             last, last_band, previous, candidate = previous_complaints.get(robot, (-1, None, None, None))
-            # Older firmware sends only the level. Keep its premise across retries in the same band.
+            # Older firmware sends only the level, so treat requests in the same band as retries.
             delivery = int(played) if played is not None else last + (band != last_band)
             if delivery != last:
                 previous = candidate if delivery == last + 1 else None
             previous = previous or ("(first reminder)" if delivery == 0 else "(unavailable)")
-            facts = (f"Previous line to retire: {previous}\nBattery: {level} percent.\n"
-                     f"New premise: {PREMISES[delivery % len(PREMISES)]}")
+            facts = f"Previous line to retire: {previous}\nBattery: {level} percent."
             async with asyncio.timeout(45):
                 line, pcm = await backend.battery_speech(backend.prompts["system/low-battery"], facts, level)
                 audio = await asyncio.to_thread(notification_ogg, pcm)

@@ -66,13 +66,15 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def recorded_battery_reminder(self, level, transcript):
+    async def recorded_battery_reminder(self, level, transcript, *, expected_instructions=None):
         async with asyncio.timeout(5):
             request = asyncio.ensure_future(self.client.get(f"/xiaozhi/battery/{level}?played=0", headers={
                 "Device-Id": "robot", "Authorization": "Bearer robot-secret"}))
             api = await self.connected.get()
             event = await self.events.get()
             self.assertEqual(event["type"], "response.create")
+            if expected_instructions is not None:
+                self.assertEqual(event["response"]["instructions"], expected_instructions)
             self.assertIn(f"{level} percent", event["response"]["input"][0]["content"][0]["text"])
             await api.send_json({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(4800)).decode()})
             if transcript is not None:
@@ -81,7 +83,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             return await request
 
     async def test_realtime_battery_reminder_without_microphone(self):
-        response = await self.recorded_battery_reminder(20, "I have twenty percent battery left. Plug me in.")
+        self.prompts.file("system/low-battery").write_text("Say <battery_level>. Example: <battery_level> left.")
+        response = await self.recorded_battery_reminder(
+            20, "I have twenty percent battery left. Plug me in.",
+            expected_instructions="Say twenty percent. Example: twenty percent left.")
         self.assertEqual(response.status, 200)
         self.assertIn(b"OpusHead", await response.read())
 
