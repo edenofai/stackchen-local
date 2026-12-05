@@ -99,8 +99,11 @@ class Conversation:
     def __init__(self, device, api, toolbox):
         self.device, self.api, self.toolbox = device, api, toolbox
         self.response_id = None
-        self.awaiting_reply = False
-        device.turn_busy = lambda: self.awaiting_reply or self.response_id is not None or not self.audio.empty()
+        self.user_speaking = False
+        self.reply_pending = False
+        self.reply_in_flight = False
+        device.turn_busy = lambda: (self.user_speaking or self.reply_pending or self.reply_in_flight
+                                    or not self.audio.empty())
         self.cancelled_id = None
         # Reply audio, played by its own task so that the API is read, and calls run, while StackChan talks.
         # Entries are (response_id, item_id, pcm, end), and an item_id of None ends the speech.
@@ -116,7 +119,8 @@ class Conversation:
             "instructions": self.toolbox.instructions(),
             "tools": self.tools(),
             "audio": {"input": {"format": pcm, "turn_detection": {
-                "type": "server_vad", "silence_duration_ms": SILENCE_MS, "interrupt_response": False}},
+                "type": "server_vad", "silence_duration_ms": SILENCE_MS, "interrupt_response": False,
+                "create_response": False}},
                 "output": {"format": pcm, "voice": REALTIME.voice}},
         }})
 
@@ -168,9 +172,9 @@ class Conversation:
                 self.item_id = None  # all sent, so there is nothing left to truncate
 
     async def call_tools(self, response_id, calls):
-        """Run a response's calls together, send their results in order, then ask for the reply to them.
+        """Run a response's calls together and send their results in order.
 
-        Return whether the reply was asked for. Movements and the photo take turns, in order, in the Toolbox,
+        Return whether the results need a reply. Movements and the photo take turns, in order, in the Toolbox,
         and an abort cancels the calls still running."""
         self.calls = [asyncio.create_task(self.toolbox.call(call["name"], call["arguments"])) for call in calls]
         await asyncio.gather(*self.calls, return_exceptions=True)  # each task's outcome is read below
@@ -185,10 +189,14 @@ class Conversation:
             await self.api.send_json({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call["call_id"],
                 "output": json.dumps(result, ensure_ascii=False)}})
-        if response_id == self.cancelled_id:
-            return False
-        await self.api.send_json({"type": "response.create"})
-        return True
+        return response_id != self.cancelled_id
+
+    async def reply_if_ready(self):
+        # A committed turn can arrive while the previous response is still finishing.
+        if self.reply_pending and not self.user_speaking and not self.reply_in_flight:
+            self.reply_pending = False
+            self.reply_in_flight = True
+            await self.api.send_json({"type": "response.create"})
 
     async def read_api(self):
         async for msg in self.api:
@@ -197,29 +205,37 @@ class Conversation:
             event = msg.json()
             kind = event["type"]
             if kind == "input_audio_buffer.speech_started":
-                self.awaiting_reply = True
+                self.user_speaking = True
                 self.device.note_activity()
             elif kind == "input_audio_buffer.committed":
-                self.awaiting_reply = True
+                self.user_speaking = False
+                self.reply_pending = True
                 self.device.note_activity()
                 self.toolbox.photo_taken = False
+                await self.reply_if_ready()
             elif kind == "response.created":
                 self.response_id = event["response"]["id"]
+                self.reply_in_flight = True
             elif kind in ("response.output_audio.delta", "response.output_audio.done"):
                 self.audio.put_nowait((event["response_id"], event["item_id"],
                                        base64.b64decode(event.get("delta", "")), kind.endswith(".done")))
             elif kind == "response.done":
                 response = event["response"]
+                if response["id"] != self.response_id:
+                    continue
                 if response["status"] == "failed":
                     raise RuntimeError(f"Response failed: {response.get('status_details')}")
                 calls = [item for item in response["output"] if item["type"] == "function_call"]
-                answered = False
+                followup = False
                 if calls and response["status"] == "completed" and response["id"] != self.cancelled_id:
-                    answered = await self.call_tools(response["id"], calls)
+                    followup = await self.call_tools(response["id"], calls)
                 self.response_id = None
-                if not answered:
-                    self.awaiting_reply = False
+                self.reply_in_flight = False
+                if followup:
+                    self.reply_pending = True
+                else:
                     self.audio.put_nowait((response["id"], None, b"", False))
+                await self.reply_if_ready()
             elif kind == "error":
                 error = event["error"]
                 if error.get("code") != "response_cancel_not_active":

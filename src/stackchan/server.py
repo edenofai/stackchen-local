@@ -32,6 +32,10 @@ def make_app(token, backend, admin=None):
         level = request.match_info["level"]
         if not robot or not level.isascii() or not level.isdigit() or len(level) > 2 or int(level) > 20:
             raise web.HTTPBadRequest()
+        level = int(level)
+        played = request.query.get("played")
+        if played is not None and (not played.isascii() or not played.isdigit() or len(played) > 10):
+            raise web.HTTPBadRequest()
         device = active.get(robot)
 
         def busy():
@@ -44,15 +48,21 @@ def make_app(token, backend, admin=None):
         activity = device.active_at if device else None
         try:
             backend.prompts.reload()
-            delivery, previous = previous_complaints.get(robot, (0, "(first reminder)"))
-            facts = (f"Previous line to retire: {previous}\nBattery: {int(level)} percent.\n"
-                     f"New premise: {PREMISES[delivery]}")
+            band = 5 if level <= 5 else 10 if level <= 10 else 20
+            last, last_band, previous, candidate = previous_complaints.get(robot, (-1, None, None, None))
+            # Older firmware sends only the level. Keep its premise across retries in the same band.
+            delivery = int(played) if played is not None else last + (band != last_band)
+            if delivery != last:
+                previous = candidate if delivery == last + 1 else None
+            previous = previous or ("(first reminder)" if delivery == 0 else "(unavailable)")
+            facts = (f"Previous line to retire: {previous}\nBattery: {level} percent.\n"
+                     f"New premise: {PREMISES[delivery % len(PREMISES)]}")
             async with asyncio.timeout(45):
-                line, pcm = await backend.battery_speech(backend.prompts["system/low-battery"], facts, int(level))
+                line, pcm = await backend.battery_speech(backend.prompts["system/low-battery"], facts, level)
                 audio = await asyncio.to_thread(notification_ogg, pcm)
             if active.get(robot) is not device or busy() or (device and device.active_at != activity):
                 raise web.HTTPConflict()
-            previous_complaints[robot] = ((delivery + 1) % len(PREMISES), line)
+            previous_complaints[robot] = (delivery, band, previous, line)
             logging.info("Battery reminder at %s%%: %s", level, line)
             return web.Response(body=audio, content_type="audio/ogg", headers={"Cache-Control": "no-store"})
         except web.HTTPException:

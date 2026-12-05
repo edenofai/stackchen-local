@@ -16,7 +16,7 @@ import opuslib_next as opus
 
 from stackchan import agent, lmstudio, tools, visemes
 from stackchan.audio import FRAME_BYTES, RATE, SAMPLES
-from stackchan.battery import meter_line
+from stackchan.battery import PREMISES, meter_line
 from stackchan.camera import CAMERA
 from stackchan.local import Local
 from stackchan.sentences import Sentences
@@ -110,7 +110,8 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/xiaozhi/battery/19")).status, 401)
         for level in ("21", "-1", "unknown"):
             self.assertEqual((await self.client.get("/xiaozhi/battery/" + level, headers=headers)).status, 400)
-        for robot, level, line, previous in [("robot-1", 20, "First joke.", "(first reminder)"),
+        for robot, level, line, previous in [("robot-1", 20, "Aborted.", "(first reminder)"),
+                                             ("robot-1", 19, "First joke.", "(first reminder)"),
                                              ("robot-1", 10, "New joke.", "First joke."),
                                              ("robot-1", 5, "Final joke.", "New joke."),
                                              ("robot-2", 8, "Already low.", "(first reminder)"),
@@ -137,6 +138,24 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 409)
         self.assertFalse(self.requests)
         await device.close()
+
+    async def test_battery_premise_advances_only_after_playback(self):
+        headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}
+        for level, played, line, previous in [
+            (10, 0, "Interrupted.", "(first reminder)"),
+            (11, 0, "Heard this time.", "(first reminder)"),
+            (5, 1, "Discarded.", "Heard this time."),
+            (5, 1, "Final joke.", "Heard this time."),
+            (20, 2, "Recharged.", "Final joke."),
+            (8, 0, "Rebooted.", "(first reminder)"),
+        ]:
+            self.replies.append(line)
+            response = await self.client.get(f"/xiaozhi/battery/{level}?played={played}", headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertTrue((await response.read()).startswith(b"OggS"))
+            facts = self.requests[-1]["messages"][-1]["content"]
+            self.assertIn(previous, facts.splitlines()[0])
+            self.assertIn(PREMISES[played], facts)
 
     async def test_battery_request_in_flight_yields_to_conversation(self):
         headers = {"Device-Id": "robot-1", "Authorization": "Bearer robot-secret"}

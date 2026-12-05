@@ -31,8 +31,9 @@ class SagaReleaseTest(unittest.TestCase):
 
     def test_only_completed_playback_consumes_a_battery_warning(self):
         vendor = additions("firmware/patches/xiaozhi-esp32.patch")
-        self.assertIn("battery_warnings_.spoken = success;", vendor)
-        self.assertNotIn("battery_warnings_.spoken = true;", vendor)
+        self.assertRegex(vendor, r"if \(success\) \{\n\+\s*battery_warnings_\.spoken_stage = battery_warnings_\.stage;\n"
+                                 r"\+\s*\+\+battery_reminders_played_;")
+        self.assertEqual(vendor.count("battery_warnings_.spoken_stage ="), 1)
 
     def test_patch_bounds_servo_reads_before_touching_the_bus(self):
         servo = additions("firmware/main/stackchan/motion/servo.cpp")

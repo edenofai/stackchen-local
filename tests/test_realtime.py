@@ -3,8 +3,9 @@ import base64
 import json
 import struct
 import unittest
+from unittest import mock
 
-from aiohttp import FormData, WSMsgType, web
+from aiohttp import FormData, WSMessage, WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 import opuslib_next as opus
@@ -12,7 +13,7 @@ import opuslib_next as opus
 from stackchan.audio import Audio, FRAME_BYTES, FRAME_MS, RATE, SAMPLES
 from stackchan.camera import CAMERA
 from stackchan.device import Device
-from stackchan.realtime import MODEL, Realtime
+from stackchan.realtime import MODEL, Conversation, Realtime
 from stackchan.server import make_app
 from stackchan.tools import CAMERA_INSTRUCTIONS, GOODBYE_INSTRUCTIONS, HEAD, NATIVE_GESTURES, SEARCH_INSTRUCTIONS
 from support import make_prompts
@@ -109,6 +110,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             api = await self.connected.get()
             config = (await self.events.get())["session"]
             self.assertEqual(config["audio"]["input"]["format"]["rate"], 24000)
+            self.assertFalse(config["audio"]["input"]["turn_detection"]["create_response"])
             self.assertEqual(config["audio"]["output"]["voice"], "marin")
             self.assertIn("search_web", [t["name"] for t in config["tools"]])
             # Realtime speaks natively, so it gets the system prompt without the speech synthesizer rule.
@@ -321,6 +323,40 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await device.send_json({"type": "listen", "state": "stop"})
             self.assertEqual((await self.events.get())["type"], "input_audio_buffer.append")
             await device.close()
+
+
+class TurnTest(unittest.IsolatedAsyncioTestCase):
+    async def test_old_response_cannot_release_a_new_turn(self):
+        api = mock.MagicMock()
+        api.send_json = mock.AsyncMock()
+        device = Device(None, {"version": 3}, "http://bridge/vision")
+        conversation = Conversation(device, api, mock.Mock())
+
+        async def send(kind, **fields):
+            event = json.dumps({"type": kind, **fields})
+            api.__aiter__.return_value = [WSMessage(WSMsgType.TEXT, event, None)]
+            await conversation.read_api()
+
+        for committed_first in (True, False):
+            api.send_json.reset_mock()
+            await send("response.created", response={"id": "old"})
+            await send("input_audio_buffer.speech_started")
+            if committed_first:
+                await send("input_audio_buffer.committed")
+            old = {"id": "old", "status": "completed", "output": []}
+            await send("response.done", response=old)
+            conversation.audio.get_nowait()  # the old reply's stop has reached the player
+            self.assertTrue(device.turn_busy())
+            if not committed_first:
+                api.send_json.assert_not_awaited()
+                await send("input_audio_buffer.committed")
+            api.send_json.assert_awaited_once_with({"type": "response.create"})
+            await send("response.created", response={"id": "new"})
+            await send("response.done", response=old)
+            self.assertTrue(device.turn_busy())
+            await send("response.done", response={"id": "new", "status": "completed", "output": []})
+            conversation.audio.get_nowait()
+            self.assertFalse(device.turn_busy())
 
 
 class PacingTest(unittest.IsolatedAsyncioTestCase):
