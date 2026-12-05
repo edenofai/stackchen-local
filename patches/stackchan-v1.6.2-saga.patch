@@ -218,7 +218,7 @@ index 4cd3497..7dd84b2 100644
 
  bool StackChanCamera::StreamCaptures()
 diff --git a/firmware/main/hal/board/stackchan_display.cc b/firmware/main/hal/board/stackchan_display.cc
-index b43b893..a376fac 100644
+index b43b893..fcd0d60 100644
 --- a/firmware/main/hal/board/stackchan_display.cc
 +++ b/firmware/main/hal/board/stackchan_display.cc
 @@ -4,6 +4,8 @@
@@ -264,7 +264,87 @@ index b43b893..a376fac 100644
          ESP_LOGE("Display", "Failed to lock display");
      }
  }
-@@ -363,6 +365,9 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+@@ -297,25 +299,34 @@ void StackChanAvatarDisplay::LvglUnlock()
+     Unlock();
+ }
+
+-void StackChanAvatarDisplay::CreateIdleMotionModifier()
++void StackChanAvatarDisplay::SetIdleModifiers(bool idle)
+ {
+     auto& stackchan = GetStackChan();
+
++    // Idle expressions also run when the user has disabled head movement.
++    if (idle == (idle_expression_modifier_id_ >= 0)) return;
++    if (!idle) {
++        stackchan.removeModifier(idle_motion_modifier_id_);
++        stackchan.removeModifier(idle_expression_modifier_id_);
++        idle_motion_modifier_id_ = idle_expression_modifier_id_ = -1;
++        return;
++    }
++
+     switch (idle_motion_level_) {
+         case 0:
+-            idle_motion_modifier_id_ = -1;
+-            return;
++            break;
+         case 1:
+             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>(8000, 12000));
+-            return;
++            break;
+         case 3:
+             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>(2000, 4000));
+-            return;
++            break;
+         case 2:
+         default:
+             idle_motion_modifier_id_ = stackchan.addModifier(std::make_unique<IdleMotionModifier>());
+-            return;
++            break;
+     }
++    idle_expression_modifier_id_ = stackchan.addModifier(std::make_unique<IdleExpressionModifier>());
+ }
+
+ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+@@ -328,10 +339,17 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+
+     DisplayLockGuard lock(this);
+
+-    // ESP_LOGE(TAG, "SetEmotion: %s", emotion);
++    if (!lock) return;
+
+     auto& avatar = stackchan.avatar();
+
++    const bool sleepy = strcmp(emotion, "sleepy") == 0;
++    if (is_sleeping_ && !sleepy) {
++        avatar.setSpeech("");
++        SetIdleModifiers(hal_bridge::is_xiaozhi_idle());
++    }
++    is_sleeping_ = sleepy;
++
+     // Map emotion string to stackchan::Emotion
+     if (strcmp(emotion, "neutral") == 0) {
+         avatar.setEmotion(Emotion::Neutral);
+@@ -345,24 +363,17 @@ void StackChanAvatarDisplay::SetEmotion(const char* emotion)
+         avatar.setEmotion(Emotion::Sad);
+     } else if (strcmp(emotion, "crying") == 0) {
+         avatar.setEmotion(Emotion::Sad);
+-    } else if (strcmp(emotion, "sleepy") == 0) {
++    } else if (sleepy) {
+         avatar.setEmotion(Emotion::Sleepy);
+         avatar.setSpeech("Zzz…");
+-        is_sleeping_ = true;
+-        // avatar.mouth().setWeight(10);
+-
+-        // Stop idle motion
+-        ESP_LOGW(TAG, "Stop idle motion");
+-        if (idle_motion_modifier_id_ >= 0) {
+-            stackchan.removeModifier(idle_motion_modifier_id_);
+-            idle_motion_modifier_id_ = -1;
+-            stackchan.removeModifier(idle_expression_modifier_id_);
+-            idle_expression_modifier_id_ = -1;
+-        }
++        SetIdleModifiers(false);
+
          // Return to default pose
          auto& motion = GetStackChan().motion();
          motion.pitchServo().moveWithSpeed(0, 80);
@@ -274,7 +354,7 @@ index b43b893..a376fac 100644
 
      } else if (strcmp(emotion, "doubtful") == 0) {
          avatar.setEmotion(Emotion::Doubt);
-@@ -467,7 +472,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
+@@ -467,7 +478,7 @@ void StackChanAvatarDisplay::SetTheme(Theme* theme)
 
  #include <hal/board/hal_bridge.h>
  static bool _is_xiaozhi_ready = false;
@@ -283,10 +363,12 @@ index b43b893..a376fac 100644
  bool hal_bridge::is_xiaozhi_ready()
  {
      return _is_xiaozhi_ready;
-@@ -492,40 +497,37 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
+@@ -492,80 +503,46 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
 
      DisplayLockGuard lock(this);
 
+-    bool is_idle      = false;
+-    bool is_listening = false;
 +    if (!lock) return;
 +    const bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
 +    // HTTP notifications carry plain audio even when the open voice channel supplies mouth poses.
@@ -299,22 +381,26 @@ index b43b893..a376fac 100644
 +        avatar.mouth().setWeight(0);
 +        speaking_modifier_id_ = -1;
 +    }
-+
-     bool is_idle      = false;
-     bool is_listening = false;
 
-     if (strcmp(status, Lang::Strings::LISTENING) == 0) {
+-    if (strcmp(status, Lang::Strings::LISTENING) == 0) {
 -        if (speaking_modifier_id_ >= 0) {
 -            // Start speaking
 -            stackchan.removeModifier(speaking_modifier_id_);
 -            avatar.mouth().setWeight(0);
 -            speaking_modifier_id_ = -1;
 -        }
--
++    if (is_sleeping_) {
++        avatar.setSpeech("");
++        is_sleeping_ = false;
++    }
++    const bool is_idle = strcmp(status, Lang::Strings::STANDBY) == 0;
+
++    if (strcmp(status, Lang::Strings::LISTENING) == 0) {
          GetHAL().setRgbColor(0, 0, 50, 0);
          GetHAL().refreshRgb();
 
-     } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
+-    } else if (strcmp(status, Lang::Strings::STANDBY) == 0) {
++    } else if (is_idle) {
          _is_xiaozhi_ready = true;
 -
 -        if (speaking_modifier_id_ >= 0) {
@@ -323,10 +409,10 @@ index b43b893..a376fac 100644
 -            avatar.mouth().setWeight(0);
 -            speaking_modifier_id_ = -1;
 -        }
+-
+-        is_idle = true;
 +        motion.pitchServo().cancelGesture();
 +        motion.yawServo().cancelGesture();
-
-         is_idle = true;
 
          GetHAL().setRgbColor(0, 0, 0, 0);
          GetHAL().refreshRgb();
@@ -340,6 +426,61 @@ index b43b893..a376fac 100644
          GetHAL().setRgbColor(0, 0, 0, 50);
          GetHAL().refreshRgb();
      } else {
+         avatar.setSpeech(status);
+     }
+
+-    if (is_idle) {
+-        // Start idle motion
+-        ESP_LOGW(TAG, "Start idle motion");
+-        if (idle_motion_modifier_id_ < 0) {
+-            if (idle_motion_level_ > 0) {
+-                CreateIdleMotionModifier();
+-            }
+-            idle_expression_modifier_id_ = stackchan.addModifier(std::make_unique<IdleExpressionModifier>());
+-        }
+-
+-        _is_xiaozhi_idle = true;
+-    } else {
+-        // Stop idle motion
+-        ESP_LOGW(TAG, "Stop idle motion");
+-        if (idle_motion_modifier_id_ >= 0) {
+-            stackchan.removeModifier(idle_motion_modifier_id_);
+-            idle_motion_modifier_id_ = -1;
+-            stackchan.removeModifier(idle_expression_modifier_id_);
+-            idle_expression_modifier_id_ = -1;
+-        }
+-
+-        // if (!is_listening) {
+-        //     // Return to default pose
+-        //     motion.pitchServo().moveWithSpeed(200, 350);
+-        //     motion.yawServo().moveWithSpeed(0, 350);
+-        // }
+-
+-        _is_xiaozhi_idle = false;
+-    }
+-
+-    // Clear sleep state
+-    if (is_sleeping_) {
+-        avatar.setSpeech("");
+-    }
++    SetIdleModifiers(is_idle);
++    _is_xiaozhi_idle = is_idle;
+ }
+
+ void StackChanAvatarDisplay::ShowNotification(const char* notification, int duration_ms)
+diff --git a/firmware/main/hal/board/stackchan_display.h b/firmware/main/hal/board/stackchan_display.h
+index f16f1f3..1a6ad5d 100644
+--- a/firmware/main/hal/board/stackchan_display.h
++++ b/firmware/main/hal/board/stackchan_display.h
+@@ -25,7 +25,7 @@ private:
+     esp_timer_handle_t preview_timer_                = nullptr;
+     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
+
+-    void CreateIdleMotionModifier();
++    void SetIdleModifiers(bool idle);
+
+ protected:
+     virtual bool Lock(int timeout_ms = 0) override;
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
 index 3ca8a14..3bf7770 100644
 --- a/firmware/main/hal/hal.cpp

@@ -124,6 +124,9 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(reads[0], still - 0.001)
 
     async def test_invalid_arguments_and_missing_gestures_send_nothing(self):
+        for tool in ("show_emotion", "end_conversation"):
+            result, _ = await self.toolbox.call(tool, "[]")
+            self.assertIn("error", result)
         for args in ('{"speed":"normal"}', '{"yaw":5}', '[]'):
             result, _ = await self.toolbox.call("nod", args)
             self.assertIn("error", result)
@@ -146,11 +149,12 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         api = SimpleNamespace(send_json=AsyncMock())
         conversation = Conversation(self.device, api, self.toolbox)
         conversation.response_id = "reply"
+        conversation.reply_in_flight = True
         calls = [{"call_id": "one", "name": "shake_head", "arguments": "{}"},
                  {"call_id": "two", "name": "look", "arguments": '{"yaw":-20,"pitch":5}'},
                  {"call_id": "three", "name": "search_web", "arguments": '{"query":"weather in Paris"}'}]
         async with asyncio.timeout(0.5):  # the queued look gives up without waiting for the shake to end
-            task = asyncio.create_task(conversation.call_tools("reply", calls))
+            task = asyncio.create_task(conversation.call_tools(calls))
             await moving.wait()
             await conversation.interrupt()
             self.assertFalse(await task)
@@ -203,7 +207,7 @@ class GestureTest(unittest.IsolatedAsyncioTestCase):
         calls = [{"call_id": "nod", "name": "nod", "arguments": "{}"},
                  {"call_id": "face", "name": "show_emotion", "arguments": '{"emotion": "happy"}'}]
         async with asyncio.timeout(2):
-            task = asyncio.create_task(conversation.call_tools("reply", calls))
+            task = asyncio.create_task(conversation.call_tools(calls))
             await moving.wait()
             self.device.send.assert_awaited_once_with("llm", emotion="happy")  # the face changes mid-nod
             release.set()

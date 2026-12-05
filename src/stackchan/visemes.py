@@ -70,13 +70,15 @@ def spans(phonemes, durations, vocab, samples):
 def frame(spans, start):
     """Return the cue word for the audio frame that starts at sample `start`: 0x0ABC, a pose for each 40 ms.
 
-    spans are (pose, first, last) in samples on the same timeline as start, last exclusive. A slot holding the
+    spans are ordered (pose, first, last) in samples on the same timeline as start, last exclusive. A slot holding the
     middle of a lip closure shows the closure, however brief. Any other slot shows the pose that fills most of
     it, and samples no span covers are at rest."""
     word = 0
     for slot in range(start, start + SAMPLES, SLOT):
         filled, closed = [0] * 9, False
         for pose, first, last in spans:
+            if first >= slot + SLOT:
+                break
             filled[pose] += max(0, min(last, slot + SLOT) - max(first, slot))
             closed = closed or (pose == CLOSED and slot <= (first + last) // 2 < slot + SLOT)
         filled[REST] += SLOT - sum(filled)

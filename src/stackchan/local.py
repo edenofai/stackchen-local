@@ -59,7 +59,7 @@ class Local:
     async def battery_speech(self, instructions, facts, level):
         joke = await lmstudio.battery_line(self.url, self.model, self.reasoning, instructions, facts)
         line = meter_line(level, joke)
-        pcm, _ = await self.speech.synthesize(line, "english")
+        pcm, _ = await self.speech.synthesize(line, "english", mouth_cues=False)
         return line, pcm
 
     async def describe(self):
@@ -210,7 +210,8 @@ class Conversation:
 
         async def voice():  # in its own task: LangGraph only starts a tool step once the stream is read again
             while (sentence := await lines.get()) is not None:
-                await voiced.put((sentence, *await speech.synthesize(sentence, language)))
+                pcm, cues = await speech.synthesize(sentence, language, mouth_cues=self.device.visemes)
+                await voiced.put((sentence, pcm, cues))
 
         def say(sentences):
             for sentence in sentences:

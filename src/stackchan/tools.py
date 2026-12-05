@@ -181,6 +181,8 @@ class Toolbox:
         to its end; one cancelled before the robot confirms it is stopped there."""
         try:
             args = json.loads(arguments or "{}")
+            if not isinstance(args, dict):
+                return {"error": "Tool arguments must be a JSON object."}, None
             if name == "show_emotion" and args.get("emotion") in self.FACES:
                 self.looked_up = False  # the model's choice outlasts the lookup's face
                 self.faces += 1

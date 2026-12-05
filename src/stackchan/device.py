@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections import deque
 
 from aiohttp import WSMsgType
 
@@ -44,7 +45,7 @@ class Device:
         self._request_id = 0
         self._pending = {}
         self._pcm = bytearray()
-        self._cues = []  # (pose, first, last) for the audio in _pcm, in samples counted from _at
+        self._cues = deque()  # ordered (pose, first, last) for the audio in _pcm, in samples counted from _at
         self._at = 0  # where _pcm starts on that count
         self._clock = None
         self._started = 0
@@ -61,7 +62,8 @@ class Device:
         """Close the session after the goodbye, or once nobody has spoken for IDLE seconds."""
         loop = asyncio.get_running_loop()
         while True:
-            while self.speaking or loop.time() - self.active_at < (GOODBYE if self.goodbye else IDLE):
+            while (self.speaking or (self.goodbye and self.turn_busy())
+                   or loop.time() - self.active_at < (GOODBYE if self.goodbye else IDLE)):
                 await asyncio.sleep(0.5)
             if not self.goodbye or HEAD not in self.tools:
                 break
@@ -70,7 +72,7 @@ class Device:
                 await self.read(HEAD, yaw=0, pitch=0)
             except Exception as exc:  # A failed or missing servo reply must still allow sleep.
                 logging.warning("Could not center the head after goodbye: %r", exc)
-            if not self.speaking and self.active_at == quiet_since:
+            if not self.speaking and not self.turn_busy() and self.active_at == quiet_since:
                 break
         logging.info("Ending the conversation %s", "after goodbye" if self.goodbye else f"after {IDLE} s of quiet")
         await self.ws.close()
@@ -169,19 +171,23 @@ class Device:
         frame, as where a reply's audio ends. Speech lasts until stop(), so tool calls can run in its gaps.
         cues are the PCM's mouth poses as (pose, samples) runs; a robot with lip-sync gets them in each frame."""
         epoch = self._epoch
-        first = self._at + len(self._pcm) // 2
-        for pose, samples in cues:
-            self._cues.append((pose, first, first + samples))
-            first += samples
+        if self.visemes:
+            first = self._at + len(self._pcm) // 2
+            for pose, samples in cues:
+                self._cues.append((pose, first, first + samples))
+                first += samples
         self._pcm.extend(pcm)
         loop = asyncio.get_running_loop()
         while epoch == self._epoch and (len(self._pcm) >= FRAME_BYTES or (flush and self._pcm)):
             frame = bytes(self._pcm[:FRAME_BYTES]).ljust(FRAME_BYTES, b"\0")
             del self._pcm[:FRAME_BYTES]
             # The frame's poses are settled here with its audio, before anything below can wait.
-            mouth = visemes.frame(self._cues, self._at) if self.visemes else None
-            self._at += SAMPLES
-            self._cues = [cue for cue in self._cues if cue[2] > self._at]
+            mouth = None
+            if self.visemes:
+                mouth = visemes.frame(self._cues, self._at)
+                self._at += SAMPLES
+                while self._cues and self._cues[0][2] <= self._at:
+                    self._cues.popleft()
             await self.start_speaking()
             if self._clock is None:
                 await asyncio.sleep(self._started + self.SETTLE - loop.time())

@@ -56,9 +56,9 @@ class Speech:
         """16 kHz int16 PCM -> (text, lowercase language name)."""
         return await self.run(self._transcribe, pcm)
 
-    async def synthesize(self, text, language):
-        """Text -> (24 kHz int16 PCM in a voice matching the language, its mouth cues as (pose, samples) runs)."""
-        return await self.run(self._synthesize, text, language)
+    async def synthesize(self, text, language, *, mouth_cues=True):
+        """Return 24 kHz PCM and, when requested, mouth cues as (pose, samples) runs."""
+        return await self.run(self._synthesize, text, language, mouth_cues)
 
     def _load(self):
         import jieba
@@ -88,7 +88,7 @@ class Speech:
         languages = result.language if isinstance(result.language, list) else [result.language]
         return result.text.strip(), next((lang for lang in languages if lang), "").lower()
 
-    def _synthesize(self, text, language):
+    def _synthesize(self, text, language, mouth_cues=True):
         import mlx.core as mx
 
         voice = kokoro_voice(text, language)
@@ -97,13 +97,14 @@ class Speech:
             # tts.generate() runs this same pipeline but drops the durations lip-sync needs.
             for part in self.tts._get_pipeline(voice[0])(text, voice=voice):
                 sound = np.clip(np.asarray(part.audio[0], np.float32), -1, 1)
-                timed = visemes.spans(getattr(part, "phonemes", None), getattr(part, "pred_dur", None),
-                                      self.tts.vocab, len(sound))
-                if timed is None:
-                    logging.warning("Kokoro timing unavailable for %r; moving the mouth by volume", text)
-                    timed = loudness(sound)
                 audio.append(sound)
-                cues.extend(timed)
+                if mouth_cues:
+                    timed = visemes.spans(getattr(part, "phonemes", None), getattr(part, "pred_dur", None),
+                                          self.tts.vocab, len(sound))
+                    if timed is None:
+                        logging.warning("Kokoro timing unavailable for %r; moving the mouth by volume", text)
+                        timed = loudness(sound)
+                    cues.extend(timed)
                 mx.clear_cache()
         except Exception:  # one unpronounceable sentence must not end the reply
             logging.exception("Kokoro could not voice %r", text)

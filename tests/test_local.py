@@ -43,9 +43,9 @@ class FakeSpeech:
         self.heard.append(len(pcm))
         return self.transcripts.pop(0), "english"
 
-    async def synthesize(self, text, language):
+    async def synthesize(self, text, language, *, mouth_cues=True):
         self.spoken.append((text, language))
-        return bytes(FRAME_BYTES * 2), self.cues
+        return bytes(FRAME_BYTES * 2), self.cues if mouth_cues else []
 
 
 def sse(*deltas, finish="stop"):

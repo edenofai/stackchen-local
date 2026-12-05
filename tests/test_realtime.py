@@ -291,6 +291,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await device.close()
 
     async def test_interrupt_drops_pending_audio(self):
+        await self.interrupt_during_playback(generated=False)
+
+    async def test_interrupt_after_generation_drops_pending_audio(self):
+        await self.interrupt_during_playback(generated=True)
+
+    async def interrupt_during_playback(self, generated):
         async with asyncio.timeout(5):
             device = await self.client.ws_connect("/xiaozhi/ws", headers={
                 "Authorization": "Bearer robot-secret",
@@ -303,10 +309,15 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await api.send_json({"type": "response.created", "response": {"id": "r1"}})
             await api.send_json({"type": "response.output_audio.delta", "response_id": "r1",
                                  "delta": base64.b64encode(bytes(FRAME_BYTES * 12)).decode(), "item_id": "i1"})
+            if generated:
+                await api.send_json({"type": "response.output_audio.done", "response_id": "r1", "item_id": "i1"})
+                await api.send_json({"type": "response.done", "response": {
+                    "id": "r1", "status": "completed", "output": []}})
             self.assertEqual((await device.receive_json())["state"], "start")
             await device.receive_bytes()
             await device.send_json({"type": "abort"})
-            self.assertEqual((await self.events.get())["type"], "response.cancel")
+            if not generated:
+                self.assertEqual((await self.events.get())["type"], "response.cancel")
             truncate = await self.events.get()
             self.assertEqual(truncate["item_id"], "i1")
             # Only audio the device could have played counts, not the frames queued ahead.
@@ -316,9 +327,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 sent += 1
             self.assertEqual(message.json()["state"], "stop")
             self.assertLess(sent, 12)
-            await api.send_json({"type": "response.output_audio.done", "response_id": "r1", "item_id": "i1"})
-            await api.send_json({"type": "response.done", "response": {
-                "id": "r1", "status": "cancelled", "output": []}})
+            if not generated:
+                await api.send_json({"type": "response.output_audio.done", "response_id": "r1", "item_id": "i1"})
+                await api.send_json({"type": "response.done", "response": {
+                    "id": "r1", "status": "cancelled", "output": []}})
             await device.send_json({"type": "listen", "state": "start"})
             await device.send_json({"type": "listen", "state": "stop"})
             self.assertEqual((await self.events.get())["type"], "input_audio_buffer.append")
@@ -326,40 +338,71 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TurnTest(unittest.IsolatedAsyncioTestCase):
-    async def test_old_response_cannot_release_a_new_turn(self):
+    async def asyncSetUp(self):
         api = mock.MagicMock()
         api.send_json = mock.AsyncMock()
-        device = Device(None, {"version": 3}, "http://bridge/vision")
-        conversation = Conversation(device, api, mock.Mock())
+        self.device = Device(None, {"version": 3}, "http://bridge/vision")
+        self.conversation = Conversation(self.device, api, mock.Mock())
+        self.api = api
 
-        async def send(kind, **fields):
-            event = json.dumps({"type": kind, **fields})
-            api.__aiter__.return_value = [WSMessage(WSMsgType.TEXT, event, None)]
-            await conversation.read_api()
+    async def send(self, kind, **fields):
+        event = json.dumps({"type": kind, **fields})
+        self.api.__aiter__.return_value = [WSMessage(WSMsgType.TEXT, event, None)]
+        await self.conversation.read_api()
 
+    async def test_interrupt_before_response_is_created(self):
+        await self.send("input_audio_buffer.committed")
+        self.api.send_json.assert_awaited_once_with({"type": "response.create"})
+        await self.conversation.interrupt()
+        await self.send("response.created", response={"id": "old"})
+        self.api.send_json.assert_awaited_with({"type": "response.cancel", "response_id": "old"})
+        await self.send("response.output_audio.delta", response_id="old", item_id="audio", delta="AAAA")
+        await self.send("response.done", response={"id": "old", "status": "cancelled", "output": []})
+        self.assertTrue(self.conversation.audio.empty())
+        self.assertFalse(self.device.turn_busy())
+        await self.send("input_audio_buffer.committed")
+        await self.send("response.created", response={"id": "next"})
+        await self.send("response.output_audio.delta", response_id="next", item_id="new-audio", delta="AAAA")
+        self.assertEqual(self.conversation.audio.get_nowait(), ("new-audio", bytes(3), False))
+
+    async def test_old_response_cannot_release_a_new_turn(self):
         for committed_first in (True, False):
-            api.send_json.reset_mock()
-            await send("response.created", response={"id": "old"})
-            await send("input_audio_buffer.speech_started")
+            self.api.send_json.reset_mock()
+            await self.send("response.created", response={"id": "old"})
+            await self.send("input_audio_buffer.speech_started")
             if committed_first:
-                await send("input_audio_buffer.committed")
+                await self.send("input_audio_buffer.committed")
             old = {"id": "old", "status": "completed", "output": []}
-            await send("response.done", response=old)
-            conversation.audio.get_nowait()  # the old reply's stop has reached the player
-            self.assertTrue(device.turn_busy())
+            await self.send("response.done", response=old)
+            self.conversation.audio.get_nowait()  # the old reply's stop has reached the player
+            self.assertTrue(self.device.turn_busy())
             if not committed_first:
-                api.send_json.assert_not_awaited()
-                await send("input_audio_buffer.committed")
-            api.send_json.assert_awaited_once_with({"type": "response.create"})
-            await send("response.created", response={"id": "new"})
-            await send("response.done", response=old)
-            self.assertTrue(device.turn_busy())
-            await send("response.done", response={"id": "new", "status": "completed", "output": []})
-            conversation.audio.get_nowait()
-            self.assertFalse(device.turn_busy())
+                self.api.send_json.assert_not_awaited()
+                await self.send("input_audio_buffer.committed")
+            self.api.send_json.assert_awaited_once_with({"type": "response.create"})
+            await self.send("response.created", response={"id": "new"})
+            await self.send("response.done", response=old)
+            self.assertTrue(self.device.turn_busy())
+            await self.send("response.done", response={"id": "new", "status": "completed", "output": []})
+            self.conversation.audio.get_nowait()
+            self.assertFalse(self.device.turn_busy())
 
 
 class PacingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_goodbye_waits_for_the_requested_reply(self):
+        socket = mock.AsyncMock()
+        device = Device(socket, {"version": 3}, "http://bridge/vision")
+        device.goodbye = True
+        pending = True
+        device.turn_busy = lambda: pending
+        with mock.patch("stackchan.device.GOODBYE", 0):
+            watcher = asyncio.create_task(device.hang_up_when_quiet())
+            await asyncio.sleep(0)
+            socket.close.assert_not_awaited()
+            pending = False
+            await asyncio.wait_for(watcher, 2)
+        socket.close.assert_awaited_once()
+
     async def test_audio_waits_for_speaking_and_resyncs_after_a_gap(self):
         loop = asyncio.get_running_loop()
         sent = []

@@ -99,6 +99,10 @@ class SynthesisTest(unittest.TestCase):
         mlx = SimpleNamespace(core=mock.Mock())
         with mock.patch.dict("sys.modules", {"mlx": mlx, "mlx.core": mlx.core}), self.assertLogs(level="WARNING"):
             pcm, cues = speech._synthesize("Peekaboo!", "english")
+        with mock.patch.dict("sys.modules", {"mlx": mlx, "mlx.core": mlx.core}), mock.patch(
+                "stackchan.speech.visemes.spans") as timing:
+            self.assertEqual(speech._synthesize("Peekaboo!", "english", mouth_cues=False), (pcm, []))
+            timing.assert_not_called()
         expected = np.concatenate([part.audio[0] for part in parts])
         self.assertEqual(pcm, (expected * 32767).astype("<i2").tobytes())
         self.assertEqual(cues, [(CLOSED, UNIT), (REST, 2 * UNIT),
